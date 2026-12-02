@@ -218,7 +218,7 @@ class ReleaseTests(unittest.TestCase):
             self.export()
 
     def test_supported_older_tool_versions_load_without_rewriting_release(self):
-        for version in ("2.0.0", "2.1.0", "2.2.0", "2.3.0"):
+        for version in ("2.0.0", "2.1.0", "2.2.0", "2.3.0", "2.4.0"):
             with self.subTest(version=version):
                 _, path = self.export("release-" + version)
                 self.rewrite_manifest(path, lambda manifest: manifest.update(tool_schema_version=version))
@@ -229,7 +229,7 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(response["schema_version"], contracts.SCHEMA_VERSION)
                 self.assertEqual(response["result"]["text"], self.bundle["units"][0]["text"])
                 self.assertEqual(snapshots(path), before)
-        for version in ("1.0.0", "2.5.0", "3.0.0"):
+        for version in ("1.0.0", "2.6.0", "3.0.0"):
             with self.subTest(unsupported=version):
                 _, path = self.export("unsupported-" + version)
                 self.rewrite_manifest(path, lambda manifest: manifest.update(tool_schema_version=version))

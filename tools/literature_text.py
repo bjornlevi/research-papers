@@ -73,6 +73,11 @@ def render(source, units, blocks, known):
             f"- DOI: {escape_markdown(source.get('doi') or 'not recorded')}\n",
             f"- Source SHA-256: `{source['sha256']}`\n",
             f"- Provenance: {escape_markdown(source.get('provenance') or 'not recorded')}\n\n", NOTICE]
+    documents = [unit for unit in units if unit["citation"]["locator"]["kind"] == "pdf_document"]
+    if documents:
+        if len(documents) != 1:
+            raise ValueError("A paper may have only one document transcription")
+        return "".join(head[:-1]) + documents[0]["text"].rstrip() + "\n"
     pages = sorted(units, key=lambda unit: unit["citation"]["locator"]["pdf_page"])
     return "".join(head + [page_markdown(unit, blocks.get(unit["citation"]["locator"]["pdf_page"]), known)
                            for unit in pages])

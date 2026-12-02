@@ -16,6 +16,7 @@ from unittest.mock import patch
 import re
 import socket
 from urllib.request import urlopen
+from urllib.parse import urlencode
 
 import httpx
 import pymupdf
@@ -61,6 +62,206 @@ class ProjectCurrentStoreTests(unittest.TestCase):
 
     def paper(self):
         return releases.read_json(self.path.read_bytes())
+
+    def test_marker_free_document_preserves_published_state_and_retrieves_document_citations(self):
+        paper, revision = project_current_store.read_paper(self.store, self.source_id)
+        source = paper["editorial"]["source"]
+        old_units = deepcopy(paper["editorial"]["units"])
+        revision = project_current_store.update_check(
+            self.store, source_id=self.source_id, revision=revision,
+            form={"query": "fictional research", "expected_page": "1",
+                  "expected_excerpt": "Fictional research paper"})["revision"]
+        before, _ = project_current_store.read_paper(self.store, self.source_id)
+        old_snapshot, _, _, _ = project_current_store._rag_preview_state(self.store, self.source_id, revision)
+        text = ("# Synthetic study\n\n## Results\n\nA continuous paragraph across the original boundary.\n\n"
+                "## Table 1\n\n| Group | Count |\n| --- | --- |\n| Study | 12 |\n\n"
+                "**Figure 2**. Figure caption on the relationship.")
+        tables = [{"id": "", "unit_id": old_units[0]["id"], "title": "Table 1: Counts",
+                   "headers": ["Group", "Count"], "units": ["", ""],
+                   "rows": [["Study", "12"]], "footnotes": ["Synthetic data."]}]
+        result = project_current_store.save_draft(
+            self.store, revision=revision, source_id=self.source_id, unit_id=old_units[0]["id"],
+            text=text, bibliography={key: value or "" for key, value in source["bibliography"].items()},
+            source_url=source["url"] or "", tables=tables, reviewer="Tester", reason="Document text",
+            whole_document=True, plain_document=True)
+        draft, revision = project_current_store.read_paper(self.store, self.source_id)
+        self.assertEqual(draft["published"], before["published"])
+        self.assertEqual(draft["rag"], before["rag"])
+        for old in old_units:
+            retained = next(unit for unit in draft["editorial"]["units"] if unit["id"] == old["id"])
+            self.assertEqual(retained["text"], old["text"])
+            self.assertEqual(retained["citation"]["locator"], old["citation"]["locator"])
+        document = next(u for u in draft["editorial"]["units"]
+                        if u["citation"]["locator"]["kind"] == "pdf_document")
+        self.assertEqual(document["text"], text)
+        self.assertEqual(project_edit.document_text(
+            project_current_store._bundle(project_current_store._manifest(self.store)["headers"]["editorial"],
+                                          {self.source_id: draft}, "editorial")["bundle"], self.source_id), text)
+        self.assertEqual(result["revision"], revision)
+        with self.assertRaisesRegex(ValueError, "whole-document editor"):
+            project_current_store.save_draft(
+                self.store, revision=revision, source_id=self.source_id, unit_id=old_units[0]["id"],
+                text="old page", bibliography={key: value or "" for key, value in source["bibliography"].items()},
+                source_url=source["url"] or "", tables=[], reviewer="Tester", reason="Edit")
+
+        revision = project_current_store.publish(
+            self.store, revision=revision, source_id=self.source_id, reviewer="Tester",
+            reason="Source checked", checked=True)["revision"]
+        live, _ = project_current_store.read_paper(self.store, self.source_id)
+        self.assertEqual(live["rag"], before["rag"])
+        self.assertEqual(old_snapshot.call("get_source_context", {"unit_id": old_units[0]["id"]})["result"]["text"],
+                         old_units[0]["text"])
+        snapshot, source, units, checks = project_current_store._rag_preview_state(self.store, self.source_id, revision)
+        self.assertEqual([unit["id"] for unit in units], [document["id"]])
+        self.assertFalse(project_chunks.expected_present(units, checks[0]["page"], checks[0]["excerpt"]))
+        self.assertEqual(snapshot.call("get_source_document", {"source_id": self.source_id})["result"]["text"], text)
+        table_id = live["published"]["tables"][0]["id"]
+        table = snapshot.call("get_table", {"table_id": table_id})["result"]
+        self.assertEqual(table["citation"]["locator"], {"kind": "pdf_document"})
+        self.assertEqual(table["rows"], [["Study", "12"]])
+        self.assertEqual(table["footnotes"], ["Synthetic data."])
+        self.assertEqual(live["published"]["tables"][0]["citation"]["locator"]["kind"], "pdf")
+        markdown = project_text._markdown_version(snapshot._bundle, self.source_id, "published", (set(), set()))
+        self.assertNotIn("PDF page:", markdown)
+        hit = snapshot.call("search_evidence", {"query": "continuous paragraph", "paper": source["doi"]})["result"]["items"][0]
+        self.assertEqual(hit["citation"]["locator"], {"kind": "pdf_document"})
+        with self.assertRaisesRegex(ValueError, "Page-bound text"):
+            snapshot.call("get_source_context", {"unit_id": old_units[0]["id"]})
+        blocks = passage_context.document_blocks(units, title=source["bibliography"]["title"])
+        form = {"ranges": f"1-{len(blocks)}", "labels": "1: synthetic evidence"}
+        checks = project_chunks.edited_checks(units, [], {
+            "query": "continuous paragraph", "expected_excerpt": "A continuous paragraph across the original boundary."})
+        self.assertIsNone(checks[0]["page"])
+        results = project_chunks.run_checks(snapshot, source, units, project_chunks.parse(units, form), checks)
+        self.assertIsNotNone(results[0]["draft"])
+        revision = project_current_store.update_rag(
+            self.store, source_id=self.source_id, revision=revision, form=form)["revision"]
+        revision = project_current_store.update_check(
+            self.store, source_id=self.source_id, revision=revision,
+            form={"query": "continuous paragraph",
+                  "expected_excerpt": "A continuous paragraph across the original boundary."})["revision"]
+        saved, _ = project_current_store.read_paper(self.store, self.source_id)
+        self.assertEqual(len(saved["rag"]["checks"]), 2)
+        self.assertIsNone(saved["rag"]["checks"][1]["page"])
+        self.assertEqual(saved["published"]["chunk_plans"], {})
+        preview = project_current_store.preview_rag(
+            self.store, source_id=self.source_id, revision=revision, form=form, query="Table 1")
+        self.assertEqual(preview[0][0]["citation"]["locator"], {"kind": "pdf_document"})
+        self.assertTrue(any(element["label"] == "Table 1" for element in preview[0][0]["passage_context"]["elements"]))
+        revision = project_current_store.update_rag(
+            self.store, source_id=self.source_id, revision=revision, form=form, activate=True)["revision"]
+        snapshot, _, _, _ = project_current_store._rag_preview_state(self.store, self.source_id, revision)
+        for query, label in (("Table 1 Study", "Table 1: Study"), ("Figure 2", "Figure 2")):
+            hit = snapshot.call("search_evidence", {"query": query, "paper": source["doi"]})["result"]["items"][0]
+            self.assertEqual(hit["citation"]["locator"], {"kind": "pdf_document"})
+            self.assertEqual(hit["exact_evidence"]["label"], label)
+            self.assertTrue(all(span["citation"]["locator"] == {"kind": "pdf_document"}
+                                for span in hit["passage_context"]["source_spans"]))
+
+    def test_empty_document_draft_cannot_publish_retained_page_text(self):
+        paper, revision = project_current_store.read_paper(self.store, self.source_id)
+        source = paper["editorial"]["source"]
+        revision = project_current_store.save_draft(
+            self.store, revision=revision, source_id=self.source_id, unit_id=paper["editorial"]["units"][0]["id"],
+            text="", bibliography={key: value or "" for key, value in source["bibliography"].items()},
+            source_url=source["url"] or "", tables=[], reviewer="Tester", reason="Empty draft",
+            whole_document=True, plain_document=True)["revision"]
+        with self.assertRaisesRegex(ValueError, "Provide clear text"):
+            project_current_store.publish(self.store, revision=revision, source_id=self.source_id,
+                                          reviewer="Tester", reason="Checked", checked=True)
+        after, _ = project_current_store.read_paper(self.store, self.source_id)
+        self.assertEqual(after["published"], paper["published"])
+
+    def test_crlf_document_ranges_preserve_legacy_plans_and_retrieve_table_and_figure(self):
+        paper, revision = project_current_store.read_paper(self.store, self.source_id)
+        source = paper["editorial"]["source"]
+        text = ("First paragraph.\r\n\r\nSecond paragraph.\r\n\r\n"
+                "## Table 1\r\n\r\n| Group | Count |\r\n| --- | --- |\r\n| Study | 12 |\r\n\r\n"
+                "**Note:** All participants.\r\n\r\n"
+                "**Figure 1.** Comparison. **(A)** First panel.\r\n\r\n**(B)** Second panel.\r\n\r\n"
+                "## References\r\n\r\nSynthetic reference.\r\n")
+        revision = project_current_store.save_draft(
+            self.store, revision=revision, source_id=self.source_id, unit_id=paper["editorial"]["units"][0]["id"],
+            text=text, bibliography={key: value or "" for key, value in source["bibliography"].items()},
+            source_url=source["url"] or "", tables=[], reviewer="Tester", reason="Document text",
+            whole_document=True, plain_document=True)["revision"]
+        revision = project_current_store.publish(
+            self.store, revision=revision, source_id=self.source_id, reviewer="Tester",
+            reason="Compared", checked=True)["revision"]
+        snapshot, source, units, _ = project_current_store._rag_preview_state(self.store, self.source_id, revision)
+        old = passage_context.document_blocks(units, title=source["bibliography"]["title"])
+        new = passage_context.document_blocks(units, title=source["bibliography"]["title"], block_version=2)
+        self.assertLess(len(old), len(new))
+        self.assertEqual("".join(u["text"][start:end] for u, start, end, _ in new), text)
+        legacy = project_chunks.parse(units, {"ranges": f"1-{len(old)}"})
+        modern = project_chunks.parse(units, {"ranges": f"1-{len(new)}", "block_version": "2"})
+        old_records = releases.chunk_records(snapshot._bundle, legacy)[units[0]["id"]]
+        new_records = releases.chunk_records(snapshot._bundle, modern)[units[0]["id"]]
+        self.assertNotEqual(old_records[0]["id"], new_records[0]["id"])
+        self.assertEqual(old_records[0]["text"], text)
+        old_split = project_chunks.parse(units, {"ranges": f"1, 2-{len(old)}"})
+        new_split = project_chunks.parse(units, {"ranges": f"1, 2-{len(new)}", "block_version": "2"})
+        self.assertNotEqual(releases.chunk_records(snapshot._bundle, old_split)[units[0]["id"]][0]["id"],
+                            releases.chunk_records(snapshot._bundle, new_split)[units[0]["id"]][0]["id"])
+        for query, label, expected in (("Table 1 Study", "Table 1: Study", "All participants"),
+                                       ("Figure 1B", "Figure 1B", "Second panel")):
+            hit = project_chunks.preview(snapshot, source, units, modern, query)[0][0]
+            self.assertEqual(hit["exact_evidence"]["label"], label)
+            self.assertIn(expected, hit["exact_evidence"]["text"])
+        client = web_server.create_app(current_store=self.store, project_root=self.root,
+                                       pdf_data_root=self.base, profiles={"private_context"}).test_client()
+        url = "/library/paper?" + urlencode({"id": "doi:" + source["doi"], "tab": "rag"})
+        html = client.get(url, base_url="http://localhost:8080").get_data(as_text=True)
+        self.assertIn('name="block_version" value="2"', html)
+        revision = project_current_store.update_rag(
+            self.store, source_id=self.source_id, revision=revision,
+            form={"ranges": f"1-{len(new)}", "block_version": "2"})["revision"]
+        saved, _ = project_current_store.read_paper(self.store, self.source_id)
+        self.assertEqual(saved["rag"]["draft"]["plans"], modern)
+        self.assertEqual(saved["published"]["chunk_plans"], {})
+
+    def test_marker_free_web_editor_and_rag_check(self):
+        paper, revision = project_current_store.read_paper(self.store, self.source_id)
+        source = paper["editorial"]["source"]
+        client = web_server.create_app(current_store=self.store, project_root=self.root,
+                                       pdf_data_root=self.base, profiles={"private_context"}).test_client()
+        base = "http://localhost:8080"
+        url = "/library/paper?" + urlencode({"id": "doi:" + source["doi"], "mode": "edit"})
+        html = client.get(url, base_url=base).get_data(as_text=True)
+        self.assertIn('name="scope" value="document_plain"', html)
+        self.assertNotIn("[[PAGE ", html)
+        text = "## Results\n\nA whole document paragraph.\n\n## Figure 2\n\nFigure caption."
+        fields = {"token": re.search(r'name="token" value="([^"]+)"', html).group(1),
+                  "doi": source["doi"], "source_id": self.source_id,
+                  "unit_id": paper["editorial"]["units"][0]["id"], "snapshot_id": revision,
+                  "scope": "document_plain", "text": text, "tables": "[]",
+                  "reviewer": "Tester", "reason": "Checked document", "source_url": source["url"] or "",
+                  **{key: value or "" for key, value in source["bibliography"].items()}}
+        response = client.post("/library/edit", data=fields, base_url=base)
+        self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
+        draft, revision = project_current_store.read_paper(self.store, self.source_id)
+        self.assertEqual(draft["published"], paper["published"])
+        html = client.get(url, base_url=base).get_data(as_text=True)
+        self.assertIn("A whole document paragraph.", html)
+        self.assertNotIn("[[PAGE ", html)
+        editorial, _ = project_current_store.editorial_collection(self.store)
+        evidence = editorial.snapshots["core"]
+        old_unit_id = paper["editorial"]["units"][0]["id"]
+        quality.problem(evidence, self.store / "quality", old_unit_id, "Tester", "Inspect extraction")
+        finding = next(item for item in quality.report(evidence, self.store / "quality")["findings"]
+                       if item["code"] == "reported_defect" and item["unit_id"] == old_unit_id)
+        quality_page = client.get("/quality", query_string={"collection": "core", "finding": finding["id"]},
+                                  base_url=base)
+        self.assertEqual(quality_page.status_code, 200, quality_page.get_data(as_text=True))
+        self.assertIn("retained page extraction, not the current document transcription", quality_page.get_data(as_text=True))
+        self.assertIn("scope=document_plain", quality_page.get_data(as_text=True))
+        project_current_store.publish(self.store, revision=revision, source_id=self.source_id,
+                                      reviewer="Tester", reason="Compared", checked=True)
+        rag_url = "/library/paper?" + urlencode({"id": "doi:" + source["doi"], "tab": "rag"})
+        rag = client.get(rag_url, base_url=base)
+        self.assertEqual(rag.status_code, 200, rag.get_data(as_text=True))
+        self.assertIn("paper-level citations", rag.get_data(as_text=True))
+        self.assertNotIn("Expected PDF page", rag.get_data(as_text=True))
 
     def test_paper_validation_cache_detects_changed_corrupt_and_missing_files(self):
         with project_current_store._VALIDATED_PAPERS_LOCK:

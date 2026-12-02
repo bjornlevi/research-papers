@@ -168,6 +168,7 @@ def _markdown_version(bundle, source_id, kind, known):
     if source is None:
         raise ValueError("Cannot export Markdown for a missing source")
     units = [item for item in bundle["units"] if item["citation"]["source_id"] == source_id]
+    has_document = any(unit["citation"]["locator"]["kind"] == "pdf_document" for unit in units)
     content = [_MARKDOWN_GENERATED,
                f"> Version type: **{kind}**<br>\n> Content identity: `{content_identity(bundle, source_id)}`\n\n",
                literature_text.render(source, units, {}, known)]
@@ -177,7 +178,7 @@ def _markdown_version(bundle, source_id, kind, known):
     for table in tables:
         page = table["citation"]["locator"].get("pdf_page")
         content.append(f"### {_markdown_cell(table['title'])}\n\n")
-        if page is not None:
+        if page is not None and not has_document:
             content.append(f"PDF page: {page}\n\n")
         headers = [header + (f" ({unit})" if unit else "")
                    for header, unit in zip(table["headers"], table["units"])]
@@ -351,9 +352,12 @@ def backfill_git_markdown(root):
 def _published_source(bundle, source_id):
     from . import project_edit
     selected = source_bundle(bundle, source_id)
-    if not selected["units"] or not any(unit["text"].strip() for unit in selected["units"]):
+    documents = [unit for unit in selected["units"]
+                 if unit["citation"]["locator"]["kind"] == "pdf_document"]
+    active_units = documents or selected["units"]
+    if not active_units or not any(unit["text"].strip() for unit in active_units):
         raise ValueError("Provide clear text before publishing")
-    if any(unit["truncated"] for unit in selected["units"]):
+    if any(unit["truncated"] for unit in active_units):
         raise ValueError("Resolve incomplete page text before publishing")
     source = selected["sources"][0]
     source["provenance"] = (
@@ -368,8 +372,12 @@ def _published_source(bundle, source_id):
     publication_note = " Clear text explicitly published after admin source comparison; see local publication audit."
     if publication_note not in source["provenance"]:
         source["provenance"] += publication_note
+    has_document = any(unit["citation"]["locator"]["kind"] == "pdf_document" for unit in selected["units"])
+    unit_ids = {unit["id"] for unit in selected["units"]}
     for item in [*selected["units"], *selected["tables"]]:
         item["citation"]["provenance"] = source["provenance"]
+        if has_document and item["id"] in unit_ids and item["citation"]["locator"]["kind"] == "pdf":
+            continue
         item.update(verification_status="source_checked_by_human", human_verification="reviewed")
         if project_edit.CORRECTION_CAVEAT not in item["caveats"]:
             item["caveats"].append(project_edit.CORRECTION_CAVEAT)

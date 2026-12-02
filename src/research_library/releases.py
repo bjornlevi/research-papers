@@ -209,6 +209,10 @@ def validate_bundle(bundle):
                     raise ReleaseError("Ragged table or missing column units")
                 if record["truncated"] or record["next_offset"] is not None:
                     raise ReleaseError("Release tables must contain all stored rows")
+    documents = [unit["citation"]["source_id"] for unit in bundle["units"]
+                 if unit["citation"]["locator"]["kind"] == "pdf_document"]
+    if len(documents) != len(set(documents)):
+        raise ReleaseError("A PDF source may have only one document transcription")
     issue_ids = {item["record"]["id"] for item in bundle["issues"]}
     for section in ("claims", "units"):
         for record in bundle[section]:
@@ -233,7 +237,7 @@ def _citations(record, sources):
                     source["sha256"], source["doi"], source["url"], source["provenance"]):
                 raise ReleaseError("Citation source identity/provenance mismatch")
             kind = record["locator"]["kind"]
-            if (source["format"] == "pdf") != (kind == "pdf"):
+            if (source["format"] == "pdf") != (kind in {"pdf", "pdf_document"}):
                 raise ReleaseError("PDF and Office source locators cannot be interchanged")
             if source["format"] == "docx" and kind not in {"word_table", "word_paragraph", "word_package"}:
                 raise ReleaseError("Invalid Word locator")
@@ -290,7 +294,12 @@ def _chunk_plans(payloads):
 
 
 def _retrieval_units(bundle, replacements):
-    return [record for unit in bundle["units"] for record in replacements.get(unit["id"], (unit,))]
+    documents = {unit["citation"]["source_id"] for unit in bundle["units"]
+                 if unit["citation"]["locator"]["kind"] == "pdf_document"}
+    return [record for unit in bundle["units"]
+            if (unit["citation"]["source_id"] not in documents
+                or unit["citation"]["locator"]["kind"] == "pdf_document")
+            for record in replacements.get(unit["id"], (unit,))]
 
 
 def _editorial_labels(context):
@@ -439,7 +448,7 @@ def validate(root, *, allowed_profiles):
     if not isinstance(manifest, dict) or set(manifest) != expected_keys:
         raise ReleaseError("Invalid release manifest")
     if (type(manifest["schema_version"]) is not int or manifest["schema_version"] != MANIFEST_SCHEMA
-            or manifest["tool_schema_version"] not in {"2.0.0", "2.1.0", "2.2.0", "2.3.0", contracts.SCHEMA_VERSION}):
+            or manifest["tool_schema_version"] not in {"2.0.0", "2.1.0", "2.2.0", "2.3.0", "2.4.0", contracts.SCHEMA_VERSION}):
         raise ReleaseError("Unsupported release/tool schema")
     if not isinstance(manifest["profile"], str) or manifest["profile"] not in PROFILES or manifest["profile"] not in allowed_profiles:
         raise AccessDeniedError("Release rights profile is not allowed by this operator")
@@ -597,7 +606,7 @@ class Snapshot:
         if record["id"] in self._document_chunk_context:
             return deepcopy(self._document_chunk_context[record["id"]])
         citation = record["citation"]
-        if self.profile != "private_context" or citation["locator"]["kind"] != "pdf":
+        if self.profile != "private_context" or citation["locator"]["kind"] not in {"pdf", "pdf_document"}:
             return None
         source_id = citation["source_id"]
         title = self._passage_titles[source_id]
@@ -717,6 +726,10 @@ class Snapshot:
                                           max_characters=selected["max_characters"])
         elif tool == "get_table":
             result = self._lookup("tables", selected["table_id"])
+            if any(unit["citation"]["source_id"] == result["citation"]["source_id"]
+                   and unit["citation"]["locator"]["kind"] == "pdf_document"
+                   for unit in self._bundle["units"]):
+                result["citation"]["locator"] = {"kind": "pdf_document"}
             rows, continuation = self._page(result["rows"], selected)
             result.update(rows=rows, next_offset=continuation, truncated=continuation is not None)
         elif tool == "get_related_evidence":
@@ -765,28 +778,37 @@ class Snapshot:
         contracts.validate_response(tool, arguments, response)
         return response
 
-    def source_context(self, unit_id, *, offset=0, limit=2048):
+    def source_context(self, unit_id, *, offset=0, limit=2048, include_replaced=False):
         """Read a bounded slice of canonical text without changing its locator."""
         if self.profile == "curated":
             raise AccessDeniedError("Extracted context is not authorized by this release profile")
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 2048:
             raise retrieval.RetrievalError("Invalid text pagination")
         result = self._lookup("units", unit_id)
+        replaced = (result["citation"]["locator"]["kind"] == "pdf"
+                    and any(unit["citation"]["source_id"] == result["citation"]["source_id"]
+                            and unit["citation"]["locator"]["kind"] == "pdf_document"
+                            for unit in self._bundle["units"]))
+        if replaced and not include_replaced:
+            raise retrieval.NotFoundError("Page-bound text was replaced by the document transcription")
         text = result["text"]
         if offset > len(text):
             raise retrieval.RetrievalError("Text offset exceeds retained unit length")
         result["text"] = text[offset:offset + limit]
         result["truncated"] = result["truncated"] or offset > 0 or offset + limit < len(text)
-        return {"record": self.annotate_passage(result), "offset": offset, "total_characters": len(text),
+        return {"record": result if replaced else self.annotate_passage(result),
+                "offset": offset, "total_characters": len(text),
                 "next_offset": offset + limit if offset + limit < len(text) else None}
 
     def source_units(self, source_id):
         """List original locators, not text, for a known source document."""
         if not any(source["id"] == source_id for source in self._bundle["sources"]):
             raise retrieval.NotFoundError("Unknown source document")
+        units = [unit for unit in self._bundle["units"] if unit["citation"]["source_id"] == source_id]
+        document = [unit for unit in units if unit["citation"]["locator"]["kind"] == "pdf_document"]
         return [{key: deepcopy(unit[key]) for key in (
             "id", "citation", "verification_status", "human_verification", "caveats", "source_issue_ids")}
-                for unit in self._bundle["units"] if unit["citation"]["source_id"] == source_id]
+                for unit in (document or units)]
 
     def document_units(self, source_id):
         """Return canonical PDF page units in reading order, without rewriting extraction."""
@@ -798,6 +820,11 @@ class Snapshot:
         units = [unit for unit in self._bundle["units"] if unit["citation"]["source_id"] == source_id]
         if not units:
             raise retrieval.NotFoundError("No retained pages for this source document")
+        document = [unit for unit in units if unit["citation"]["locator"]["kind"] == "pdf_document"]
+        if document:
+            if len(document) != 1:
+                raise ReleaseError("A PDF source may have only one document transcription")
+            return deepcopy(document)
         return deepcopy(sorted(units, key=lambda unit: (unit["citation"]["locator"]["pdf_page"], unit["id"])))
 
     def source_document(self, source_id, *, offset=0, max_characters=4096):

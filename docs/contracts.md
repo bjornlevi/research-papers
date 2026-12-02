@@ -1,4 +1,4 @@
-# Evidence and catalog tool contract v2.4
+# Evidence and catalog tool contract v2.5
 
 These schemas are shared by the stdio MCP server and the installed
 application's release-mode `tool` command. Legacy workspace retrieval preserves
@@ -13,12 +13,19 @@ change; version-1 consumers must not silently accept version-2 responses.
 
 ## Tools and inputs
 
+Contract **2.5.0** adds the `pdf_document` locator for a continuous, explicitly
+published transcription without PDF-page citations. Document-mode source units,
+chunk spans and structured-table results cite the paper rather than a page.
+Section paths and explicit figure/table labels are supplied when identifiable;
+they are not guaranteed. Previously published page-based releases retain their
+page locators and remain loadable.
+
 Contract **2.4.0** adds `get_source_document` for continuous reading of one
 retained PDF, with character-based pagination and page/unit provenance.
 It joins canonical page text with two newlines in original PDF page order;
 it does not repair split words, remove headers/footers or infer missing text.
 Existing release bytes and page-context tool behavior are unchanged.
-Releases exported with tool schemas 2.0.0 through 2.3.0 remain loadable;
+Releases exported with tool schemas 2.0.0 through 2.4.0 remain loadable;
 responses use the current contract without rewriting those releases.
 
 Contract **2.3.0** adds `list_publications`, `get_publication` and `catalog_status`
@@ -84,7 +91,8 @@ preserves existing record IDs and maps source units explicitly.
 Private project snapshots can index opted-in document-wide chunks instead of
 whole pages. `search_evidence` may return a chunk ID; use that ID with
 `get_source_context` in the same pinned snapshot. `get_source_document` and
-source-unit inventories continue to use original page units.
+source-unit inventories use the published document unit when present, otherwise
+the original page units.
 
 Private PDF hits and source-context records include optional `passage_context`.
 `paper_title` is included when available in published source metadata.
@@ -94,10 +102,11 @@ An empty list means no corresponding markup was identified. `block_range`,
 when present, is an inclusive, one-based range of numbered blocks. When
 `block_scope` is `document`, numbering spans the paper; otherwise it is
 page-local. Document-wide chunks include `source_spans` in reading order,
-each with the canonical page unit ID, citation, and zero-based, half-open
-character offsets within that page. Chunk text joins the original slices with
+each with the canonical unit ID, citation, and zero-based, half-open
+character offsets within that unit. Chunk text joins the original slices with
 a newline. For compatibility, the top-level `citation` is the first span;
-clients should use `source_spans` to cite all contributing pages. Metadata
+clients should use `source_spans` to cite all contributing locations. In
+document mode those spans have document locators, not inferred PDF pages. Metadata
 describes the whole unit even if the returned text is clipped. Metadata is
 derived from the pinned publication, not appended to quoted text or indexed
 for search. Clients should not assume the field is present on legacy or Office
@@ -175,7 +184,7 @@ tests. Release handlers implement retrieval and truncation, not the schemas alon
 
 ## Success, provenance and uncertainty
 
-Success envelopes have `ok: true`, `schema_version: "2.4.0"`, a nonempty immutable
+Success envelopes have `ok: true`, `schema_version: "2.5.0"`, a nonempty immutable
 `release_id`, the tool name, `result` and collection-level `caveats`.
 Every evidence result inherits that release identity and adds:
 
@@ -186,7 +195,7 @@ Every evidence result inherits that release identity and adds:
   promoted to human review; `source_checked_by_human` requires `reviewed`.
 - Applicable scientific caveats and linked source issues where relevant.
 
-Locators are distinct tagged variants: original PDF page (1-based), Word body
+Locators are distinct tagged variants: PDF document, original PDF page (1-based), Word body
 paragraph/table element, Word package member, or worksheet/row with optional cell range.
 LibreOffice review-rendering pages cannot be used as original DOCX pagination.
 File paths are not exposed as arbitrary asset-fetch inputs.

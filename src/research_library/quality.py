@@ -159,6 +159,8 @@ def report(snapshot, root):
 
     for source in sources:
         units = unit_groups[source["id"]]
+        if any(unit["citation"]["locator"]["kind"] == "pdf_document" for unit in units):
+            units = [unit for unit in units if unit["citation"]["locator"]["kind"] != "pdf_document"]
         if source["id"] in snapshot._manifest["assets"]:
             add(source, units, "original_included",
                 "Original files are included in this release; export a no-originals public candidate.")

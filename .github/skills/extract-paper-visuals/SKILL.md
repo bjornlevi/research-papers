@@ -45,15 +45,15 @@ paper/PDF, follow [add-research-paper](../add-research-paper/SKILL.md).
    structured record with `title`, `headers`, `units`, `rows`, and `footnotes`;
    keep every row aligned with the header width. For whole-document editing,
    retain existing table IDs and page assignments; give a new table an empty
-   ID and the correct PDF page/unit. Structured tables render separately at
-   their stored page location—the editor does not preserve exact within-page
-   placement.
+   ID and the correct PDF page/unit. Structured tables render after the
+   document text in document mode, or after their stored page in legacy mode;
+   the editor does not preserve exact placement.
 5. **Save a draft and verify.** Make changes through the app editor and save
    them as an unpublished draft. Reopen the rendered clear text and confirm
-   the figure/table appears on the correct page, Markdown tables render
-   correctly, structured-table rows and notes are complete, image links
-   resolve to the matching source page, and citations/page markers remain
-   intact. Compare all transcribed values and labels with the PDF.
+   figures and tables render correctly, structured-table rows and notes are
+   complete, and image links resolve to the matching source page. Keep
+   citations intact and preserve markers when using legacy page-marked editing.
+   Compare all transcribed values and labels with the PDF.
 
 ## Boundaries
 

@@ -158,29 +158,32 @@ different PDFs with the same title; existing files are never overwritten.
 PDF attachment and extraction now create **private editorial drafts**, not active
 RAG evidence. The admin is responsible for a faithful clear-text version, prepared
 by hand or with their own LLM/tools. The application does not send documents to
-a model. In **View and correct extracted data**, download the page-marked draft,
+a model. In **View and correct extracted data**, download the marker-free draft,
 edit it externally or in whole-document edit mode, and **Save clear-text draft**.
 You can also import a UTF-8 `.txt`/`.md` file in the editor. An uploaded file replaces
-the text field for that save. Preserve page markers and source attribution.
+the text field for that save. Preserve source attribution and verify the reading
+order against the original PDF.
 
 Saving does not assert human verification. From the read-only view, provide a
 reviewer and reason, confirm comparison with the source, then **Publish clear text
 for retrieval**. Only this action updates current search, reader, Sources available
 to AI, JSON API and MCP evidence. A subsequent draft revision leaves the previous
 published text active until published again. Tables are included in publication,
-with their page locators, headers, units and footnotes. Publication is transcription
+with their headers, units and footnotes. Document-mode citations identify the
+paper, not a PDF page. Publication is transcription
 approval, not scientific validation.
 
 **Attach only; I will provide clear text separately** skips extraction and creates
 empty page anchors for manual input. Extraction, when used, is merely a draft
-generator. The command-line equivalents are:
+generator. The snapshot-based command-line workflow is:
 
 ```sh
 research-project --root releases/project attach-pdf --doi 10.0000/example \
   --pdf /path/to/authorized.pdf --confirm-identity --no-extract
 research-project --root releases/project export-text --doi 10.0000/example \
   --file /path/to/draft.txt
-# Edit draft.txt locally, retaining page markers.
+# Legacy page drafts contain markers that must be retained. Converted document
+# drafts are marker-free and must remain marker-free.
 research-project --root releases/project import-text --doi 10.0000/example \
   --file /path/to/draft.txt --reviewer "Admin" --reason "Prepared clear text"
 research-project --root releases/project status
@@ -225,23 +228,23 @@ to the current version of its retained page. Old `/library/edit?doi=...` links
 redirect to this same paper page, preserving editor, page and download options.
 
 Choose **Edit** on the paper's **Clear text** tab to
-edit visually and save all pages in a single audited draft version. The toolbar
+edit visually and save the document in a single audited draft version. The toolbar
 offers headings, bold, italic, bulleted/numbered lists, links and undo/redo.
-Page boundaries are protected in visual mode. Use **Reading width** or **Full
+Use **Reading width** or **Full
 width**, or drag the lower-right edge of the editor, to adjust its width.
 Formatting is stored as Markdown, not HTML, and rendered in the paper's reading
 view. Saving a draft does not publish it.
 
-**Edit Markdown source** switches to the plain-text draft. This is also the
-fallback if JavaScript is unavailable or the draft contains HTML/image markup
-that the visual editor cannot safely preserve. Untouched pages retain their
-original text exactly. Visible `[[PAGE …]]` markers in source mode
-identify the original PDF pages. Keep every marker unchanged and in order, with
-two newlines before each marker after the first. Text between markers is assigned
-to that page for citations; move text across boundaries only when correcting its
-page assignment. Missing, duplicated, reordered or damaged markers reject the
-save and retain your draft rather than guessing provenance. Markers are editor
-scaffolding and do not appear in saved evidence or the read-only document.
+Markdown images appear as placeholders in the visual editor; their original
+markup is preserved, and can be edited in Markdown source. **Edit Markdown
+source** switches to the plain-text draft. This is also the fallback if JavaScript
+is unavailable or the draft contains HTML or image markup that the visual editor
+cannot safely preserve, including linked, formatted or reference-style images.
+The default editor contains no page markers. On the first save it creates a
+separate document transcription without changing the existing published text
+or deleting retained page units. Text previously moved across page boundaries
+is not automatically repaired: review paragraph continuity and reading order.
+Document citations do not establish which PDF page contains a passage.
 
 **Appearance** in the navigation offers **Light**, **Dark**, or the device's
 color setting, plus an **Increased contrast** option. Preferences are stored in
@@ -250,8 +253,9 @@ Device increased-contrast, reduced-motion and forced-color settings also apply.
 If browser storage is blocked, the controls still work for the current page and
 show that the preference could not be saved.
 
-A page's **Edit** link under **Pages and extraction warnings** still opens the
-individual-page editor, including **Repair paragraph layout**. Metadata changes
+A page's **Edit** link under **Pages and extraction warnings** opens the
+individual-page editor, including **Repair paragraph layout**, before conversion.
+After a document draft exists, use the whole-document editor instead. Metadata changes
 apply to the whole paper in either mode. **Return to read-only view** discards
 unsaved drafts, and saving returns to the readable document.
 This private-project editor provides:
@@ -273,7 +277,7 @@ This private-project editor provides:
   for each table to identify its PDF page. Existing table page assignments cannot
   be changed. New tables use an empty table ID and one of the listed page unit IDs.
   A correction accepts at most 100 tables. Whole-document text is limited to
-  10,000,000 characters including markers, with at most 1,000,000 per page.
+  10,000,000 characters; legacy page editing is limited to 1,000,000 per page.
 
 New native PDF extractions automatically order text blocks by column/section
 whitespace gutters and join wrapped lines within blocks, keeping blank lines
@@ -587,10 +591,10 @@ with normal links and do not require JavaScript:
 
 1. **Clear text** (default): the current extracted/editorial document with an
    **Edit** button at the upper right. There is no PDF-page navigation in the
-   reading view. Retained structured tables appear inline after the text at their
-   stored page location; exact within-page table positions are not retained.
-   Figures/images are not currently stored as inline assets and must be checked
-   in the original PDF. The editor retains page-boundary markers for citations,
+   reading view. Retained structured tables appear after the document text in
+   document mode, or after their stored page text in legacy mode; exact positions
+   are not retained. Supported embedded images can be linked to the retained PDF;
+   figures must still be checked in the original. The editor provides marker-free
    whole-document draft import, table correction and the correction audit.
    Saving from this view returns to the paper's Clear text tab.
 2. **References**: known papers cited by this paper, linked to their own pages.
@@ -630,19 +634,20 @@ version until the manager publishes the corrected text. Publication approves
 transcription, not scientific findings.
 
 The **RAG/MCP** tab starts with what search and MCP use now and the next step
-for this paper. Retrieval defaults to whole PDF pages. Under **Review
+for this paper. Retrieval defaults to the whole document for document-mode
+publications and whole PDF pages for legacy publications. Under **Review
 searchable passages**, open a passage to read it. Use **Split after this
 text** at a boundary or **Join with next passage** to keep related evidence
-together. These edits don't affect live search until applied. A passage can
-cross PDF pages. The passage editor omits page numbers; citations are still
-shown in search previews and under **See what live search can return**.
+together. These edits don't affect live search until applied. A legacy passage
+can cross PDF pages. Citations are shown in search previews and under **See what
+live search can return**.
 
 Use **Advanced: edit numbered ranges** to type ranges or to overlap them
 (for example `1-3, 3-5`). A block is a numbered piece of the published text.
 Use **Reference: numbered source text** to look up those numbers by section.
 The opening group uses the published paper title when it has no section
 heading. The title is document metadata, not a parent section.
-Leave ranges blank to use whole-page retrieval for the paper. Existing
+Leave ranges blank to use whole-document or legacy whole-page retrieval. Existing
 page-bound plans stay active until replaced; their block numbers are not
 silently reused in the new editor.
 Enter a **Test query** before choosing **Preview draft search**. Preview runs
@@ -651,7 +656,7 @@ Saving or applying ranges does not require a query. **Save draft** keeps the
 ranges private without changing retrieval. **Apply to live search** makes
 changed ranges available to search and MCP without rewriting published
 Markdown. Republishing changed content marks the older ranges stale and
-restores whole-page retrieval for that paper. Review the current block
+restores whole-document or whole-page retrieval for that paper. Review the current block
 numbers before reusing old ranges or labels.
 
 Use **Extra search terms** on a passage for words a reader is likely to search
@@ -667,7 +672,9 @@ remain saved under **Needs review**, with the previous excerpt when available.
 Open a passage and choose **Attach saved terms** to use them again.
 
 Under **Search checks**, save a question from the preview with an exact
-published excerpt and PDF page. **Run saved checks** compares the expected
+published excerpt; legacy page-based publications also require a PDF page.
+After conversion, old page-specific checks remain saved but must be reviewed
+and replaced with document-level checks. **Run saved checks** compares the expected
 evidence's rank in the first five results from live search and the draft on
 screen. A check survives republication; if the expected text changed, review
 the check instead of assuming a retrieval regression. Checks measure
@@ -678,7 +685,8 @@ expand the full chunk and open marked table rows with their header and notes,
 figure panels with their caption introduction, and bibliography entries.
 
 Each block, active unit and preview shows its paper title (if published), DOI,
-PDF page and any explicit section or figure/table labels. MCP returns the same
+and any explicit section or figure/table labels. Legacy page-based evidence
+also shows PDF pages; document-level citations do not. MCP returns the same
 source context separately from the evidence text. Use Markdown headings such as
 `## Results` and `### Follow-up` where the paper identifies those sections.
 Headings carry forward across PDF pages until another heading changes the path.

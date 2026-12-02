@@ -1086,7 +1086,7 @@ def check_rag(root, *, source_id, revision, form):
 
 
 def save_draft(root, *, revision, source_id, unit_id, text, bibliography, source_url, tables,
-               reviewer, reason, missing_locator=None, whole_document=False):
+               reviewer, reason, missing_locator=None, whole_document=False, plain_document=False):
     """Save a validated draft without changing published evidence or live RAG."""
     bibliography, source_url, reviewer, reason = project_edit._validate_correction(
         text=text, bibliography=bibliography, source_url=source_url, tables=tables, reviewer=reviewer,
@@ -1098,9 +1098,12 @@ def save_draft(root, *, revision, source_id, unit_id, text, bibliography, source
             raise ValueError("Paper changed; reload before saving")
         manifest = _manifest(root)
         snapshot = _bundle(manifest["headers"]["editorial"], {source_id: paper}, "editorial")
+        if plain_document and snapshot["chunk_plans"]:
+            raise ValueError("Remove editorial page chunk plans before converting to document text")
         bundle, source, unit, unit_id, units, before, new_tables = project_edit._apply_correction(
             snapshot["bundle"], source_id=source_id, unit_id=unit_id, text=text, bibliography=bibliography,
-            source_url=source_url, tables=tables, missing_locator=missing_locator, whole_document=whole_document)
+            source_url=source_url, tables=tables, missing_locator=missing_locator, whole_document=whole_document,
+            plain_document=plain_document)
         updated = deepcopy(paper)
         updated["editorial"] = _paper_snapshot(
             {"bundle": bundle, "authorization": snapshot["authorization"],
@@ -1110,7 +1113,7 @@ def save_draft(root, *, revision, source_id, unit_id, text, bibliography, source
                  "source_sha256": source["sha256"], "unit_id": unit_id, "parent_revision": current,
                  "before": {"sha256": releases.sha256(releases.encode(before))},
                  "after": {"sha256": releases.sha256(releases.encode({
-                     "text": project_edit.document_draft(units) if whole_document else unit["text"],
+                     "text": unit["text"] if plain_document else project_edit.document_draft(units) if whole_document else unit["text"],
                      "bibliography": bibliography, "source_url": source_url, "tables": new_tables}))}}
         if whole_document:
             event.update(scope="document", unit_ids=[item["id"] for item in units])
@@ -1198,8 +1201,10 @@ def _published_document(root, source_id, revision):
     source = paper["published"]["source"]
     if source["format"] != "pdf":
         raise ValueError("Retrieval chunks require a PDF source")
-    units = sorted(paper["published"]["units"],
-                   key=lambda unit: (unit["citation"]["locator"]["pdf_page"], unit["id"]))
+    units = paper["published"]["units"]
+    documents = [unit for unit in units if unit["citation"]["locator"]["kind"] == "pdf_document"]
+    units = sorted(documents or units,
+                   key=lambda unit: (unit["citation"]["locator"].get("pdf_page", 0), unit["id"]))
     if not units:
         raise ValueError("Publish the paper before configuring retrieval chunks")
     return paper, current, published, units

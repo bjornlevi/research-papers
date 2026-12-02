@@ -1,6 +1,6 @@
 ---
 name: clean-paper-clear-text
-description: 'Format or clean a registered paper’s Markdown clear text while preserving source meaning, page anchors, and draft/publication boundaries.'
+description: 'Format or clean a registered paper’s Markdown clear text while preserving source meaning, provenance, and draft/publication boundaries.'
 argument-hint: 'Paper DOI, title, or local library URL'
 ---
 
@@ -20,8 +20,10 @@ clear text. For adding/registering a new paper or attaching a PDF, use
    the source PDF pages for requested corrections, tables, figures, and
    ambiguous transcription. Treat the PDF as the authority for transcription;
    preserve uncertainty where it cannot be resolved.
-3. **Edit through the paper editor.** Preserve every `[[PAGE ...]]` marker and
-   its source identity exactly. Use the app's visual or Markdown editor and
+3. **Edit through the paper editor.** Use marker-free whole-document text in
+   the default editor. If working with the legacy page-marked interchange,
+   preserve every `[[PAGE ...]]` marker and its source identity exactly.
+   Use the app's visual or Markdown editor and
    save a draft with an accurate reviewer and change reason. Do not edit
    immutable releases, extracted page units, or generated exports directly.
 4. **Improve structure without changing evidence.**
@@ -32,14 +34,16 @@ clear text. For adding/registering a new paper or attaching a PDF, use
    - Format tables with their printed headers, row labels, units, denominators,
      footnotes, and notes together. Preserve reported values; do not reconcile
      apparent discrepancies by guessing.
-   - Keep citation callouts connected to the correct reference entries. Do not
-     renumber or convert citation styles unless the mapping can be verified
-     from the source.
+   - Use author–year citation callouts connected to the correct reference
+     entries, converting only where the mapping can be verified from the
+     source. When handling citations or a bibliography, follow
+     [format-paper-references](../format-paper-references/SKILL.md).
    - Keep figures faithful to the source. If an image cannot be extracted,
      link to the matching local PDF page rather than drawing or inventing it.
 5. **Verify the saved draft.** Compare changed content with the source pages.
-   Confirm page markers and assignments remain intact, citations resolve,
-   tables render with their notes, and figures point to the correct page.
+   Confirm citations resolve, tables render with their notes, and figure links
+   point to the correct PDF page. For legacy page-marked editing, confirm
+   markers and page assignments remain intact.
    Confirm the app identifies the result as an unpublished draft.
 
 ## Boundaries
@@ -55,7 +59,15 @@ clear text. For adding/registering a new paper or attaching a PDF, use
   commit or export paper content unless the user has authorized the destination
   and the repository's tracking workflow.
 
+## Learnings
+
+- Saving marker-free text creates a document-level draft; legacy page-based
+  evidence remains live until explicit publication. The conversion does not
+  repair paragraphs or verify reading order, and document citations must not
+  claim a PDF page.
+
 ## Related documentation
 
+- [Format research-paper references](../format-paper-references/SKILL.md)
 - [Independent project workflows](../../../docs/independent-projects.md)
 - [Article sources, clear text and retrieval](../../../docs/architecture.md)

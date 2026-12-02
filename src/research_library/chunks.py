@@ -9,12 +9,13 @@ MAX_PER_PAGE = 100
 MAX_DOCUMENT_CHUNKS = 2000
 MAX_CHUNK_PAGES = 32
 _BREAK = re.compile(r"\n(?:[ \t]*\n)+(?=\S|[ \t]+\S)")
+_BREAK_CRLF = re.compile(r"\r?\n(?:[ \t]*\r?\n)+(?=\S|[ \t]+\S)")
 _CAPTION = re.compile(r"(?:\*{0,2}(?:FIGURE|TABLE)\s+\d|\*Source:)", re.I)
 
 
-def paragraphs(text):
+def paragraphs(text, *, crlf=False):
     """Return offsets at paragraph boundaries, retaining every source character."""
-    candidates = [0, *(match.end() for match in _BREAK.finditer(text)), len(text)]
+    candidates = [0, *(match.end() for match in (_BREAK_CRLF if crlf else _BREAK).finditer(text)), len(text)]
     starts = [0]
     for previous, start, end in zip(candidates, candidates[1:], candidates[2:]):
         before, after = text[previous:start].strip(), text[start:end].lstrip()
@@ -35,8 +36,12 @@ def records(bundle, plans, *, identity, error, document_context=None):
     replacements = {}
     for unit_id, ranges in plans.items():
         unit = units.get(unit_id)
-        if unit is None or unit["citation"]["locator"]["kind"] != "pdf":
-            raise error("Retrieval chunks must reference a retained PDF page")
+        if unit is None or unit["citation"]["locator"]["kind"] not in {"pdf", "pdf_document"}:
+            raise error("Retrieval chunks must reference a retained PDF document or page")
+        if (unit["citation"]["locator"]["kind"] == "pdf" and any(
+                item["citation"]["source_id"] == unit["citation"]["source_id"]
+                and item["citation"]["locator"]["kind"] == "pdf_document" for item in bundle["units"])):
+            raise error("Page chunks cannot be applied to a document transcription")
         if isinstance(ranges, dict):
             _document_records(bundle, plans, unit, ranges, replacements, occupied,
                               identity=identity, error=error, context=document_context)
@@ -72,13 +77,20 @@ def _document_records(bundle, plans, anchor, plan, replacements, occupied, *, id
     from .passage_context import describe, document_blocks
 
     source_id = anchor["citation"]["source_id"]
-    pages = sorted((unit for unit in bundle["units"] if unit["citation"]["source_id"] == source_id),
-                   key=lambda unit: (unit["citation"]["locator"]["pdf_page"], unit["id"]))
+    pages = [unit for unit in bundle["units"] if unit["citation"]["source_id"] == source_id]
+    documents = [unit for unit in pages if unit["citation"]["locator"]["kind"] == "pdf_document"]
+    if len(documents) > 1:
+        raise error("A PDF source may have only one document transcription")
+    pages = sorted(documents or pages,
+                   key=lambda unit: (unit["citation"]["locator"].get("pdf_page", 0), unit["id"]))
     if pages[0]["id"] != anchor["id"] or any(unit["id"] in plans for unit in pages[1:]):
         raise error("A document chunk plan must anchor at its first page and cannot mix with page plans")
     ranges = plan.get("ranges")
-    if set(plan) - {"ranges", "labels"} or not isinstance(ranges, list) or not 1 <= len(ranges) <= MAX_DOCUMENT_CHUNKS:
+    if set(plan) - {"ranges", "labels", "block_version"} or not isinstance(ranges, list) or not 1 <= len(ranges) <= MAX_DOCUMENT_CHUNKS:
         raise error(f"Provide 1 to {MAX_DOCUMENT_CHUNKS} document chunk ranges")
+    block_version = plan.get("block_version", 1)
+    if type(block_version) is not int or block_version not in (1, 2):
+        raise error("Invalid document block version")
     labels = plan.get("labels", {})
     if not isinstance(labels, dict) or len(labels) > len(ranges) or any(
         not isinstance(label, str) or not 1 <= len(label) <= 200 or label != label.strip()
@@ -87,7 +99,7 @@ def _document_records(bundle, plans, anchor, plan, replacements, occupied, *, id
         raise error("Editorial labels must be printable, single-line text up to 200 characters")
     source = next(source for source in bundle["sources"] if source["id"] == source_id)
     title = (source.get("bibliography") or {}).get("title")
-    blocks = document_blocks(pages, title=title)
+    blocks = document_blocks(pages, title=title, block_version=block_version)
     details = [block[3] for block in blocks]
     document_id = identity([(unit["id"], unit["citation"]["locator"], unit["text"]) for unit in pages])
     for unit in pages:
@@ -110,7 +122,8 @@ def _document_records(bundle, plans, anchor, plan, replacements, occupied, *, id
         if len(spans) > MAX_CHUNK_PAGES or sum(end - start for _, start, end in spans) + len(spans) - 1 > 16000:
             raise error("Split chunks longer than 16,000 characters or spanning more than 32 PDF pages")
         text = "\n".join(unit["text"][start:end] for unit, start, end in spans)
-        identifier = "chunk:" + identity(["document-v2", document_id, first, last])
+        identifier = "chunk:" + identity(["document-v2", document_id, first, last]
+                                          + ([block_version] if block_version != 1 else []))
         if identifier in occupied:
             raise error("Retrieval chunk ID collides with retained evidence")
         occupied.add(identifier)
