@@ -19,8 +19,19 @@ DOCUMENT_TEXT_LIMIT = 10000000
 
 
 def document_units(bundle, source_id):
-    return sorted((unit for unit in bundle["units"] if unit["citation"]["source_id"] == source_id),
+    return sorted((unit for unit in bundle["units"] if unit["citation"]["source_id"] == source_id
+                   and unit["citation"]["locator"]["kind"] == "pdf"),
                   key=lambda unit: (unit["citation"]["locator"].get("pdf_page", 0), unit["id"]))
+
+
+def document_text(bundle, source_id):
+    documents = [unit for unit in bundle["units"] if unit["citation"]["source_id"] == source_id
+                 and unit["citation"]["locator"]["kind"] == "pdf_document"]
+    if len(documents) > 1:
+        raise ValueError("A paper may have only one document transcription")
+    if documents:
+        return documents[0]["text"]
+    return "\n\n".join(unit["text"] for unit in document_units(bundle, source_id))
 
 
 def page_marker(unit):
@@ -149,7 +160,7 @@ def _validate_correction(*, text, bibliography, source_url, tables, reviewer, re
 
 
 def _apply_correction(original_bundle, *, source_id, unit_id, text, bibliography, source_url, tables,
-                      missing_locator, whole_document):
+                      missing_locator, whole_document, plain_document=False):
     bundle = deepcopy(original_bundle)
     source = next((item for item in bundle["sources"] if item["id"] == source_id), None)
     unit = next((item for item in bundle["units"] if item["id"] == unit_id
@@ -177,13 +188,23 @@ def _apply_correction(original_bundle, *, source_id, unit_id, text, bibliography
         raise ValueError("Select an extracted page belonging to this source")
     if source["format"] != "pdf":
         raise ValueError("This editor supports project PDF evidence only")
+    documents = [item for item in bundle["units"] if item["citation"]["source_id"] == source_id
+                 and item["citation"]["locator"]["kind"] == "pdf_document"]
+    if documents and not plain_document:
+        raise ValueError("This paper uses document-level text; edit it in the whole-document editor")
+    if plain_document and (not whole_document or missing_locator is not None):
+        raise ValueError("Document-level text requires whole-document editing")
+    if plain_document and re.search(r"(?m)^\[\[PAGE [^\n]*\]\]", text):
+        raise ValueError("Remove page-boundary markers from document-level text before saving")
     locator = unit["citation"]["locator"]
     selected_units = document_units(bundle, source_id) if whole_document else [unit]
-    page_texts = document_pages(text, selected_units) if whole_document else {unit_id: text}
+    page_texts = ({} if plain_document else document_pages(text, selected_units)
+                  if whole_document else {unit_id: text})
     old_tables = {table["id"]: table for table in bundle["tables"]
                   if table["citation"]["source_id"] == source_id
                   and (whole_document or table["citation"]["locator"] == locator)}
-    before = {"text": (document_draft(selected_units) if whole_document else None if adding else unit["text"]),
+    before = {"text": (document_text(bundle, source_id) if plain_document else
+                       document_draft(selected_units) if whole_document else None if adding else unit["text"]),
               "bibliography": deepcopy(source.get("bibliography")),
               "source_url": source["url"], "tables": list(deepcopy(old_tables).values())}
     new_tables = []
@@ -220,7 +241,25 @@ def _apply_correction(original_bundle, *, source_id, unit_id, text, bibliography
             table.update(verification_status="machine_extracted", human_verification="not_reviewed")
         new_tables.append(table)
     source.update(bibliography=bibliography, url=source_url)
-    for page_unit in selected_units:
+    if plain_document:
+        if documents:
+            document = documents[0]
+        else:
+            if not selected_units:
+                raise ValueError("A document transcription requires extracted PDF pages")
+            document = deepcopy(selected_units[0])
+            document["id"] = "document:" + releases.sha256(releases.encode(source_id))
+            if any(item["id"] == document["id"] for item in bundle["units"]):
+                raise ValueError("Document transcription ID already exists")
+            document["citation"]["locator"] = {"kind": "pdf_document"}
+            document["text"] = ""
+            bundle["units"].append(document)
+        document.update(text=text, truncated=False,
+                        verification_status="machine_extracted", human_verification="not_reviewed")
+        if CORRECTION_CAVEAT not in document["caveats"]:
+            document["caveats"].append(CORRECTION_CAVEAT)
+        unit, unit_id = document, document["id"]
+    for page_unit in ([] if plain_document else selected_units):
         page_text = page_texts[page_unit["id"]]
         if page_text != page_unit["text"] or page_unit["truncated"]:
             page_unit.update(text=page_text, truncated=False,
@@ -256,12 +295,12 @@ def _apply_correction(original_bundle, *, source_id, unit_id, text, bibliography
                 annotate(child)
     annotate(bundle)
     releases.validate_bundle(bundle)
-    return bundle, source, unit, unit_id, selected_units, before, new_tables
+    return bundle, source, unit, unit_id, [unit] if plain_document else selected_units, before, new_tables
 
 
 def correct(root, *, snapshot_id, source_id, unit_id, text, bibliography, source_url,
             tables, reviewer, reason, checked, missing_locator=None, whole_document=False,
-            track_markdown=True):
+            track_markdown=True, plain_document=False):
     root = Path(root)
     bibliography, source_url, reviewer, reason = _validate_correction(
         text=text, bibliography=bibliography, source_url=source_url, tables=tables, reviewer=reviewer,
@@ -275,7 +314,8 @@ def correct(root, *, snapshot_id, source_id, unit_id, text, bibliography, source
         original = current.snapshots["core"]
         bundle, source, unit, unit_id, selected_units, before, new_tables = _apply_correction(
             original._bundle, source_id=source_id, unit_id=unit_id, text=text, bibliography=bibliography,
-            source_url=source_url, tables=tables, missing_locator=missing_locator, whole_document=whole_document)
+            source_url=source_url, tables=tables, missing_locator=missing_locator, whole_document=whole_document,
+            plain_document=plain_document)
         now = datetime.now(timezone.utc).isoformat()
         event = {"schema_version": 1, "at": now, "reviewer": reviewer, "reason": reason,
                  "status": "draft",
@@ -283,7 +323,7 @@ def correct(root, *, snapshot_id, source_id, unit_id, text, bibliography, source
                  "parent_snapshot": current.release_id, "parent_release": original.release_id,
                  "before": {"sha256": releases.sha256(releases.encode(before))},
                  "after": {"sha256": releases.sha256(releases.encode({
-                     "text": document_draft(selected_units) if whole_document else unit["text"],
+                     "text": unit["text"] if plain_document else document_draft(selected_units) if whole_document else unit["text"],
                      "bibliography": bibliography, "source_url": source_url, "tables": new_tables}))}}
         if whole_document:
             event.update(scope="document", unit_ids=[item["id"] for item in selected_units])

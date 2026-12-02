@@ -20,6 +20,11 @@
       "oneOf": [
         {
           "type": "object", "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {"kind": {"const": "pdf_document"}}
+        },
+        {
+          "type": "object", "additionalProperties": false,
           "required": ["kind", "pdf_page"],
           "properties": {
             "kind": {"const": "pdf"},

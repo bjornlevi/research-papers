@@ -68,6 +68,9 @@ def suggestions(blocks):
 def parse(units, form):
     if "ranges" not in form:
         raise ValueError("Reload the RAG/MCP tab to edit document ranges")
+    block_version = form.get("block_version", "1")
+    if block_version not in ("1", "2"):
+        raise ValueError("Invalid document block version")
     value = form["ranges"].strip()
     label_text = form.get("labels", "")
     if len(label_text) > chunks.MAX_DOCUMENT_CHUNKS * 211:
@@ -93,7 +96,8 @@ def parse(units, form):
             raise ValueError("Enter ranges like 1-3, 3-5, 6, or leave the ranges blank")
         first, last = match.groups()
         ranges.append([int(first), int(last or first)])
-    return {units[0]["id"]: {"ranges": ranges, **({"labels": labels} if labels else {})}}
+    return {units[0]["id"]: {"ranges": ranges, **({"labels": labels} if labels else {}),
+                            **({"block_version": 2} if block_version == "2" else {})}}
 
 
 def combined(snapshot, units, plans):
@@ -104,7 +108,7 @@ def combined(snapshot, units, plans):
 def passage_anchors(blocks, ranges):
     anchors = {}
     for first, last in ranges:
-        parts = [(unit["citation"]["locator"]["pdf_page"], unit["text"][start:end].strip())
+        parts = [(unit["citation"]["locator"].get("pdf_page"), unit["text"][start:end].strip())
                  for unit, start, end, _ in blocks[first - 1:last]]
         if parts:
             anchors[str(first)] = {
@@ -141,7 +145,8 @@ def review_current_terms(draft, identity):
             anchor = anchors.get(key)
             if (not isinstance(anchor, dict) or set(anchor) != {"digest", "excerpt", "page"}
                     or not isinstance(anchor["excerpt"], str)
-                    or type(anchor["page"]) is not int or anchor["page"] < 1):
+                    or (anchor["page"] is not None
+                        and (type(anchor["page"]) is not int or anchor["page"] < 1))):
                 raise ValueError("Saved RAG terms have missing or invalid passage anchors; review the draft")
             collections.digest(anchor["digest"])
     if draft["content_identity"] == identity:
@@ -156,7 +161,8 @@ def build_draft(bundle, source_id, units, plans, pending):
     plan = plans.get(units[0]["id"], {})
     labels = plan.get("labels", {})
     source = next(item for item in bundle["sources"] if item["id"] == source_id)
-    blocks = passage_context.document_blocks(units, title=source["bibliography"]["title"])
+    blocks = passage_context.document_blocks(units, title=source["bibliography"]["title"],
+                                             block_version=plan.get("block_version", 1))
     anchors = passage_anchors(blocks, [pair for pair in plan.get("ranges", []) if str(pair[0]) in labels])
     assigned = set(labels.values())
     return {"content_identity": identity, "plans": plans, "term_anchors": anchors,
@@ -206,14 +212,19 @@ def normalized(text):
 
 
 def check_rank(snapshot, source, check):
+    def matches_page(citation):
+        locator = citation["locator"]
+        return (locator["kind"] == "pdf_document" if check["page"] is None
+                else locator.get("pdf_page") == check["page"])
+
     for rank, hit in enumerate(search_hits(snapshot, source, check["query"]), 1):
         context = hit.get("passage_context", {})
         exact = hit.get("exact_evidence")
         spans = context.get("source_spans")
         if spans:
             page_texts = [snapshot._lookup("units", span["unit_id"])["text"][span["start"]:span["end"]]
-                          for span in spans if span["citation"]["locator"]["pdf_page"] == check["page"]]
-        elif hit["citation"]["locator"]["pdf_page"] == check["page"]:
+                          for span in spans if matches_page(span["citation"])]
+        elif matches_page(hit["citation"]):
             page_texts = [snapshot._lookup("units", hit["id"])["text"]]
         else:
             page_texts = []
@@ -224,7 +235,8 @@ def check_rank(snapshot, source, check):
 
 
 def expected_present(units, page, excerpt):
-    return any(unit["citation"]["locator"]["pdf_page"] == page
+    return any((unit["citation"]["locator"]["kind"] == "pdf_document" if page is None
+                else unit["citation"]["locator"].get("pdf_page") == page)
                and excerpt in normalized(unit["text"]) for unit in units)
 
 
@@ -250,12 +262,17 @@ def edited_checks(units, checks, form, *, remove=False):
     query = form.get("query", "").strip()
     retrieval.search_expression(query, "plain")
     excerpt = normalized(form.get("expected_excerpt", ""))
+    document = len(units) == 1 and units[0]["citation"]["locator"]["kind"] == "pdf_document"
     page_number = form.get("expected_page", "").strip()
-    if not re.fullmatch(r"[1-9][0-9]{0,6}", page_number) or not 8 <= len(excerpt) <= 500:
-        raise ValueError("Enter a PDF page and an excerpt of 8 to 500 characters")
-    page_number = int(page_number)
+    if not 8 <= len(excerpt) <= 500 or (not document and not re.fullmatch(r"[1-9][0-9]{0,6}", page_number)):
+        raise ValueError("Enter an excerpt of 8 to 500 characters" if document else
+                         "Enter a PDF page and an excerpt of 8 to 500 characters")
+    if document and page_number:
+        raise ValueError("Document citations do not use PDF pages")
+    page_number = None if document else int(page_number)
     if not expected_present(units, page_number, excerpt):
-        raise ValueError("The expected excerpt must appear on the selected published PDF page")
+        raise ValueError("The expected excerpt must appear in the published document" if document else
+                         "The expected excerpt must appear on the selected published PDF page")
     check = {"query": query, "page": page_number, "excerpt": excerpt}
     check["id"] = releases.sha256(releases.encode(check))
     if any(item["id"] == check["id"] for item in checks):

@@ -84,15 +84,18 @@ folders; operators must manage retained copies separately.
 
 ## Import/export and provenance
 
-The initial whole-document interchange is UTF-8 text or Markdown with visible
-`[[PAGE ...]]` boundaries. Markers preserve existing source/page identities;
-they are validated, removed from canonical page text, and never indexed.
-The admin can download a draft, clean it externally, import it, inspect it and
-publish it. Blank-page anchors allow manual transcription without extraction.
-Original PDF checksums do not change when a transcription changes.
+The whole-document editor and its download use marker-free UTF-8 Markdown.
+Saving creates a document-level draft alongside retained original page units;
+only explicit publication makes that transcription active. Legacy page-based
+evidence and snapshot links remain unchanged until publication. The command-line
+interchange continues to use `[[PAGE ...]]` boundaries for legacy page-based
+drafts and marker-free text for converted documents. Blank-page anchors allow
+manual transcription without extraction. Original PDF checksums do not change
+when a transcription changes.
 
-Structured tables keep source/page citations, headers, column units, rows and
-footnotes. No automatic figure interpretation or figure-asset publication is
+Structured tables keep their original page assignments internally, along with
+headers, column units, rows and footnotes; document-mode retrieval cites the
+paper rather than a page. No automatic figure interpretation or figure-asset publication is
 implemented by this refactor. Local cleanup artifacts are not implicitly
 published. A future asset/annotation contract should distinguish the original
 image, printed caption and added description, each with provenance.
@@ -101,17 +104,21 @@ image, printed caption and added description, each with provenance.
 
 The goal is to help readers find, inspect and cite **what a paper reports**, not
 to decide whether its findings are correct. Published clear text is the approved
-transcription; PDF pages remain the citation anchors. A search result should
+transcription; document-mode citations identify the paper rather than a PDF page.
+Legacy publications retain their page citations. A search result should
 let a reader verify a claim against the source, not just identify a topical paper.
 
 ### Current baseline
 
-SQLite FTS5/BM25 searches published PDF pages by default. From the RAG/MCP tab,
+SQLite FTS5/BM25 searches published document text or legacy PDF pages by default. From the RAG/MCP tab,
 an editor can draft document-wide ranges of section and paragraph blocks, preview lexical
 search and activate the ranges without editing the publication. Search and MCP
-use the activated snapshot. Whole-document reading still uses canonical pages;
+use the activated snapshot. Whole-document reading uses the published document
+unit or legacy canonical pages;
 structured tables are separately available through `get_table`. A new
-publication with changed content falls back to page retrieval for that paper.
+publication with changed content falls back to the published document or pages
+for that paper. New ranges for CRLF text use versioned block boundaries without
+changing the published text; existing plans retain their original boundaries.
 
 ### Guidelines for retrieval changes
 
@@ -123,13 +130,14 @@ publication with changed content falls back to page retrieval for that paper.
 | Follow a citation | Distinguish the paper's own findings from background claims attributed to another paper. A bibliography entry or metadata-only record is a lead, not retrieved evidence from that work. |
 | Compare papers | Cite each paper's relevant passage and keep its cohort, definitions, time points and uncertainty separate. Flag disagreements or non-comparable measurements rather than merging them into a single finding. |
 
-Attach **paper title, DOI when available, PDF page, published section heading
+Attach **paper title, DOI when available, published section heading
 when identifiable, and explicit figure/table label when relevant** to each
 retrieved block. Keep those fields separate from the verbatim excerpt and show
-them consistently in the RAG/MCP tab and MCP results. Retain the source checksum
+them consistently in the RAG/MCP tab and MCP results. Include PDF pages for
+legacy page-based evidence only. Retain the source checksum
 and snapshot identity for verification. If the heading or label cannot be
-determined reliably, omit it rather than inventing one. Chunks can span pages;
-cite every supporting page rather than treating a PDF page as a topic boundary.
+determined reliably, omit it rather than inventing one. For legacy chunks spanning
+pages, cite every supporting page rather than treating a page as a topic boundary.
 
 Use whole paragraphs and source structure before targeting a token count. Keep
 captions, table headers and footnotes with the evidence they qualify, or provide
@@ -141,7 +149,8 @@ produce noisy matches. Never replace the transcription with generated context.
 
 ### Evaluation and rollout
 
-Build a small benchmark of research questions with expected DOI, PDF page and
+Build a small benchmark of research questions with expected DOI, supporting
+section or figure/table label when available, and
 supporting passage or table cell. Include exact terminology, paraphrases,
 numerical lookups, figure/caption questions, cross-paper comparisons, and
 questions not answerable from the published collection. For unanswerable

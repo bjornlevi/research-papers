@@ -11,7 +11,7 @@ _LABEL = re.compile(
     r"^[ ]{0,3}(?P<bold>\*\*|__)?(?P<label>(?:Figure|Table)[ \t]+[A-Za-z]?\d+[A-Za-z]?"
     r"(?:[ \t]+\([A-Za-z0-9]+\))?)"
     r"(?:[ \t]+(?P<description>description))?"
-    r"(?(bold):?(?P=bold)|(?=[:.\-]|\s*$))(?=\W|$)", re.I)
+    r"(?(bold)[.:]?(?P=bold)|(?=[:.\-]|\s*$))(?=\W|$)", re.I)
 
 
 def _unique(values, limit=32):
@@ -85,14 +85,16 @@ def blocks(units, *, title=None, spans=None):
     return pages
 
 
-def document_blocks(units, *, title=None):
+def document_blocks(units, *, title=None, block_version=1):
     """Number blocks in reading order, splitting at explicit section changes."""
+    if block_version not in (1, 2):
+        raise ValueError("Invalid document block version")
     spans = {}
     fence = None
     title_key = _title_key(title)
     for unit in units:
         text = unit["text"]
-        starts = {start for start, _ in chunks.paragraphs(text)}
+        starts = {start for start, _ in chunks.paragraphs(text, crlf=block_version == 2)}
         offset = 0
         headings = set()
         for line in text.splitlines(keepends=True):
@@ -142,7 +144,7 @@ def reading_parts(text, metadata):
             parts.append({"kind": kind, "label": label[:256], "start": start, "end": end})
 
     if any(item["kind"] == "table" for item in metadata["elements"]):
-        rows = list(re.finditer(r"(?m)^[ \t]*\|[^\n]+\|[ \t]*$", text))
+        rows = list(re.finditer(r"(?m)^[ \t]*\|[^\n]+\|[ \t]*\r?$", text))
         if (len(rows) >= 3 and re.fullmatch(r"[\s|:\-]+", rows[1][0])
                 and all(not text[left.end():right.start()].strip()
                         and text[left.end():right.start()].count("\n") == 1
@@ -156,14 +158,17 @@ def reading_parts(text, metadata):
             if notes:
                 add("table_notes", "Table notes and footnotes", end, end + notes.end())
     if any(item["kind"] == "figure" and item["role"] == "label" for item in metadata["elements"]):
-        caption = next((match for match in re.finditer(r"(?m)^[ \t]*\*\*Figure[ \t]+\d+[A-Za-z]?\*\*[^\n]*",
+        caption = next((match for match in re.finditer(r"(?m)^[ \t]*\*\*Figure[ \t]+\d+[A-Za-z]?[.:]?\*\*[^\r\n]*",
                                                        text, re.I)), None)
         if caption:
-            add("figure_caption", "Figure caption", caption.start(), caption.end())
-        panels = list(re.compile(r"\*\*\(([A-Z])\)\*\*").finditer(text, caption.start(), caption.end())) if caption else []
+            caption_end = caption.end()
+            while continuation := re.match(r"(?:\r?\n[ \t]*){2,}\*\*\([A-Z]\)\*\*[^\r\n]*", text[caption_end:]):
+                caption_end += continuation.end()
+            add("figure_caption", "Figure caption", caption.start(), caption_end)
+        panels = list(re.compile(r"\*\*\(([A-Z])\)\*\*").finditer(text, caption.start(), caption_end)) if caption else []
         if panels and [m[1] for m in panels] == [chr(65 + i) for i in range(len(panels))]:
             add("figure_intro", "Figure caption introduction", caption.start(), panels[0].start())
-            for panel, end in zip(panels, [m.start() for m in panels[1:]] + [caption.end()]):
+            for panel, end in zip(panels, [m.start() for m in panels[1:]] + [caption_end]):
                 add("figure_panel", f"Panel {panel[1]}", panel.start(), end)
     if any(path[-1].casefold() == "references" for path in metadata["section_paths"]):
         refs = list(re.finditer(r"(?m)^[-*] \*\*([^*\n]+)\*\*[^\n]*", text))

@@ -360,7 +360,7 @@ class ProjectEditTests(unittest.TestCase):
             allowed_collections={"core"}, default_collections=["core"])
         client = app.test_client()
         base = "http://localhost:8080"
-        url = "/library/paper?id=doi%3A10.0000%2Fexample&mode=edit"
+        url = "/library/paper?id=doi%3A10.0000%2Fexample&mode=edit&scope=document"
         html = client.get(url, base_url=base).get_data(as_text=True)
         draft = unescape(re.search(r'<textarea id="edit-text"[^>]*>(.*?)</textarea>', html, re.S).group(1))
         self.assertEqual(draft, project_edit.document_draft(units))

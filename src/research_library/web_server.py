@@ -53,14 +53,15 @@ def help_note(label, body):
             f'<div class="help-content"><strong>{escape(label)}</strong>{body}</div></details>')
 
 
-def clear_text_html(text, *, figure_prefix=None):
+def clear_text_html(text, *, figure_prefix=None, figure_prefixes=()):
     renderer = MarkdownIt("commonmark", {"html": False, "breaks": True})
     renderer.enable("table")
 
     def render_image(tokens, index, options, env):
         token = tokens[index]
         src = token.attrGet("src") or ""
-        if figure_prefix and re.fullmatch(re.escape(figure_prefix) + r"[1-9][0-9]{0,8}", src):
+        if any(re.fullmatch(re.escape(prefix) + r"[1-9][0-9]{0,8}", src)
+               for prefix in (*figure_prefixes, *([figure_prefix] if figure_prefix else []))):
             token.attrSet("class", "paper-pdf-page")
             return renderer.renderer.image(tokens, index, options, env)
         return escape(renderer.renderer.renderInlineAsText(token.children or [], options, env))
@@ -444,6 +445,8 @@ def quality_location(locator):
     kind = locator["kind"]
     if kind == "pdf":
         return f"PDF page {locator['pdf_page']}"
+    if kind == "pdf_document":
+        return "Paper"
     if kind in {"word_paragraph", "word_table"}:
         return f"Word body element {locator['body_element']} ({'table' if kind == 'word_table' else 'paragraph/figure'})"
     if kind == "worksheet":
@@ -453,7 +456,8 @@ def quality_location(locator):
 
 def passage_location(citation, metadata=None):
     spans = (metadata or {}).get("source_spans", [])
-    pages = list(dict.fromkeys(span["citation"]["locator"]["pdf_page"] for span in spans))
+    pages = list(dict.fromkeys(span["citation"]["locator"]["pdf_page"] for span in spans
+                               if span["citation"]["locator"]["kind"] == "pdf"))
     if len(pages) > 1:
         return "PDF pages " + ", ".join(map(str, pages))
     return quality_location(citation["locator"])
@@ -863,7 +867,7 @@ td>a:first-child{font-weight:600}
 .batch-pair-actions{display:flex;flex-wrap:wrap;gap:.5rem}
 main.library-page{max-width:none}
 .library-table-scroll{max-height:75vh;overflow:auto;border-top:1px solid var(--line-strong)}
-.library-table{table-layout:fixed;width:100%;min-width:0}
+.library-table{table-layout:fixed;width:100%;min-width:60rem}
 .library-table thead{position:sticky;top:0;background:var(--paper);z-index:1}
 .library-table th,.library-table td{padding:.5rem;overflow-wrap:anywhere;white-space:normal}
 .library-table th:first-child{width:23%}
@@ -876,7 +880,8 @@ main.library-page{max-width:none}
 .library-table th:nth-child(8){width:10%}
 .library-table tbody th{color:var(--ink);font-size:inherit;font-weight:500;border-bottom:1px solid var(--line)}
 .library-table tbody tr:hover th{background:var(--raised)}
-.library-table .badge{white-space:normal}
+.library-table .badge{white-space:normal;overflow-wrap:normal}
+.library-status{display:flex;flex-direction:column;align-items:flex-start;gap:.25rem}
 .library-table details{margin:.5rem 0 0;font-size:.85rem;font-weight:400}
 .library-table .column-filters input,.library-table .column-filters select{width:100%;min-width:0;font-size:.85rem}
 .library-table .sort-direction{color:var(--muted)}
@@ -907,6 +912,7 @@ main form.paper-edit-form{max-width:none;width:100%;display:block}
 .visual-page .tiptap ul,.visual-page .tiptap ol{padding-left:1.5rem}
 .visual-page .tiptap table{table-layout:fixed}
 .visual-page .tiptap td,.visual-page .tiptap th{border:1px solid var(--line);white-space:normal;overflow-wrap:anywhere}
+.visual-page .editor-image{display:inline-block;padding:.1rem .4rem;border:1px solid var(--line);border-radius:.25rem;background:var(--raised)}
 .editor-options{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center}
 [hidden]{display:none!important}
 .paper-pdf-page{display:block;width:100%;height:auto;margin:1rem 0;border:1px solid var(--line)}
@@ -1035,7 +1041,6 @@ mark{background:var(--mark);color:var(--mark-ink);padding:0 .08em;border-radius:
 .back-link a{text-decoration:none;font-weight:600}
 
 @media (max-width:900px){
-  .library-table{min-width:60rem}
   .shell{display:block}
   .rail{position:static;height:auto;padding:.85rem 0 .5rem;gap:.6rem;border-right:0;border-bottom:1px solid var(--line)}
   .brand{padding:0 1rem}
@@ -2832,6 +2837,7 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
         else:
             snapshot = paper_snapshot(editorial=False).snapshots["core"]
         units = snapshot.document_units(source["id"])
+        document_citations = units[0]["citation"]["locator"]["kind"] == "pdf_document"
         if current_store:
             rag = editor_state()[0]["rag"].get(source["id"]) or {"draft": None, "checks": []}
             draft, checks = rag["draft"], rag["checks"]
@@ -2845,7 +2851,11 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                   for unit in units if unit["id"] in snapshot.chunk_plans}
         anchor = units[0]["id"]
         document_plan = active.get(anchor)
-        live_status = ("Search and MCP use custom chunks. Citations still point to PDF pages."
+        live_status = ("Search and MCP use custom chunks with paper, section and figure/table citations."
+                       if document_citations and isinstance(document_plan, dict) else
+                       "Search and MCP use the complete document with paper-level citations."
+                       if document_citations else
+                       "Search and MCP use custom chunks. Citations still point to PDF pages."
                        if isinstance(document_plan, dict) else
                        "Search and MCP use older chunks that cannot cross PDF pages." if active else
                        "Retrieval by PDF page. Search and MCP use whole PDF pages.")
@@ -2940,13 +2950,19 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
 
         body += ('<h3>1. Review searchable passages</h3><p>A passage is a piece of this paper that search can return. '
                  'Keep evidence that belongs together, such as a table and its notes, in the same passage. '
-                 'A passage can cross PDF pages without changing its citations.</p>'
-                 '<script src="/rag-editor.js" defer></script>'
+                 + ('Citations identify the paper and its marked sections, tables and figures.</p>'
+                    if document_citations else 'A passage can cross PDF pages without changing its citations.</p>')
+                 + '<script src="/rag-editor.js" defer></script>'
                  '<form id="rag-editor" method="post" action="/library/paper/rag">'
                  f'<input type="hidden" name="token" value="{provide_token}">'
                  f'<input type="hidden" name="id" value="{escape(paper["id"], quote=True)}">'
                  f'<input type="hidden" name="snapshot_id" value="{publication["snapshot"]}">')
-        blocks = passage_context.document_blocks(units, title=title)
+        saved_plans = draft["plans"] if draft is not None and not stale else active
+        saved = saved_plans.get(anchor)
+        block_version = (2 if form.get("block_version") == "2" else 1) if form is not None else (
+            saved.get("block_version", 1) if isinstance(saved, dict) else
+            2 if any("\r\n" in unit["text"] for unit in units) else 1)
+        blocks = passage_context.document_blocks(units, title=title, block_version=block_version)
         suggestions = project_chunks.suggestions(blocks)
         suggested_value = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in suggestions)
         carried = {}
@@ -2954,8 +2970,6 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
             value = form.get("ranges", "")
             labels = form.get("labels", "")
         else:
-            saved_plans = draft["plans"] if draft is not None and not stale else active
-            saved = saved_plans.get(anchor)
             labels = ""
             if isinstance(saved, dict):
                 plan = saved["ranges"]
@@ -2968,18 +2982,22 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                 if saved_plans:
                     body += '<p>Legacy page ranges are not translated automatically. Review the new suggestions.</p>'
                 if not plan:
-                    body += '<p>No valid automatic ranges fit the chunk limits. Page retrieval remains available.</p>'
+                    body += ('<p>No valid automatic ranges fit the chunk limits. '
+                             + ('Whole-document retrieval remains available.</p>' if document_citations else
+                                'Page retrieval remains available.</p>'))
                 carried, pending = project_chunks.suggest_terms(blocks, plan, pending)
                 labels = "\n".join(f"{key}: {label}" for key, label in carried.items())
             value = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in plan)
-        body += (f'<div id="rag-passages" data-suggested="{suggested_value}" hidden></div>'
+        body += (f'<input type="hidden" name="block_version" value="{block_version}">'
+                 f'<div id="rag-passages" data-suggested="{suggested_value}" hidden></div>'
                  '<p id="rag-edit-status" role="status"></p>'
                  '<details id="rag-advanced" open><summary>Advanced: edit numbered ranges</summary>'
                  '<p>A block is one numbered piece of the published text. '
                  'For example, <code>1-3, 4-5</code> makes two passages. '
                  'Repeat a block for overlap (<code>1-3, 3-5</code>). '
-                 'Cover the whole paper, or clear both fields to use PDF pages instead.</p>'
-                 f'<label>Document block ranges<textarea name="ranges" rows="3" maxlength="36000">'
+                 + ('Cover the whole paper, or clear both fields to use the whole document instead.</p>'
+                    if document_citations else 'Cover the whole paper, or clear both fields to use PDF pages instead.</p>')
+                 + f'<label>Document block ranges<textarea name="ranges" rows="3" maxlength="36000">'
                  f'{escape(value)}</textarea></label>'
                  '<label>Extra search terms by first block (optional)<textarea name="labels" rows="3">'
                  f'{escape(labels)}</textarea></label>'
@@ -2993,7 +3011,8 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
             for entry in pending:
                 body += f'<li data-rag-unassigned="{escape(entry["terms"], quote=True)}"><strong>{escape(entry["terms"])}</strong>'
                 if entry.get("excerpt"):
-                    body += f' <span>Previous PDF page {entry["page"]}: {escape(entry["excerpt"])}</span>'
+                    location = f'PDF page {entry["page"]}' if entry.get("page") else "document"
+                    body += f' <span>Previous {location}: {escape(entry["excerpt"])}</span>'
                 body += '</li>'
             body += '</ul></details>'
         query = form.get("query", "") if form is not None else ""
@@ -3013,11 +3032,13 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
 
         body += (f'<details{(" open" if hits is not None or check_results is not None or notice or error else "")}>'
                  f'<summary>Search checks ({len(checks)})</summary>'
-                 '<p>Save the test query above with a short, exact quote from the published text and its PDF page. '
-                 'Checks compare the first five results for live search and the draft currently in this form.</p>'
-                 '<label>Expected PDF page'
-                 f'<input name="expected_page" inputmode="numeric" maxlength="7" value="{escape(form.get("expected_page", "") if form and not notice else "", quote=True)}"></label>'
-                 '<label>Expected excerpt'
+                 + ('<p>Save the test query above with a short, exact quote from the published document. '
+                    if document_citations else
+                    '<p>Save the test query above with a short, exact quote from the published text and its PDF page. ')
+                 + 'Checks compare the first five results for live search and the draft currently in this form.</p>'
+                 + ('' if document_citations else '<label>Expected PDF page'
+                    f'<input name="expected_page" inputmode="numeric" maxlength="7" value="{escape(form.get("expected_page", "") if form and not notice else "", quote=True)}"></label>')
+                 + '<label>Expected excerpt'
                  f'<textarea name="expected_excerpt" rows="2" maxlength="500">{escape(form.get("expected_excerpt", "") if form and not notice else "")}</textarea></label>'
                  '<button name="action" value="add-check" class="secondary">Save query as a check</button> ')
         if checks:
@@ -3027,8 +3048,11 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                      '</tr></thead><tbody>')
             for check in checks:
                 result = results_by_id.get(check["id"])
+                check_location = ("Document" if check["page"] is None else
+                                  f'Previous PDF page {check["page"]}' if document_citations else
+                                  f'PDF page {check["page"]}')
                 body += (f'<tr><th scope="row">{escape(check["query"])}<br>'
-                         f'PDF page {check["page"]}: {escape(check["excerpt"])}</th>'
+                         f'{check_location}: {escape(check["excerpt"])}</th>'
                          f'<td>{rank_text(result, "live")}</td><td>{rank_text(result, "draft")}</td>'
                          f'<td><button name="action" value="remove-check:{check["id"]}" class="secondary" '
                          f'aria-label="{escape("Remove check: " + check["query"], quote=True)}">Remove</button></td></tr>')
@@ -3318,10 +3342,11 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
         if mode not in {"view", "edit"}:
             raise ValueError("Unknown editor mode")
         editing = request.method == "POST" or mode == "edit"
-        scope = request.values.get("scope", "page" if request.method == "POST" else "document")
-        if scope not in {"document", "page"}:
+        scope = request.values.get("scope", "page" if request.method == "POST" else "document_plain")
+        if scope not in {"document", "document_plain", "page"}:
             raise ValueError("Unknown correction scope")
-        whole_document = scope == "document"
+        whole_document = scope in {"document", "document_plain"}
+        plain_document = scope == "document_plain"
         from .build import project_edit, project_index, project_text
         if paper_record is None:
             paper_record = indexed_paper(collections.publication(request.form.get("doi", "")))
@@ -3336,7 +3361,11 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
             raise ValueError("Attach and extract this paper before editing")
         units = sorted([unit for unit in evidence._bundle["units"]
                         if unit["citation"]["source_id"] == source["id"]], key=quality_order)
-        unit_id = request.values.get("unit_id", units[0]["id"] if units else "")
+        page_units = [item for item in units if item["citation"]["locator"]["kind"] == "pdf"]
+        documents = [item for item in units if item["citation"]["locator"]["kind"] == "pdf_document"]
+        if documents and editing and not plain_document and request.method != "POST":
+            raise ValueError("This paper uses document-level text; edit it in the whole-document editor")
+        unit_id = request.values.get("unit_id", page_units[0]["id"] if page_units else "")
         unit = next((unit for unit in units if unit["id"] == unit_id), None)
         if unit is None:
             raise ValueError("Select an extracted page belonging to this paper")
@@ -3347,7 +3376,7 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
         paper_record = {**paper_record, "title": bibliography.get("title") or paper_record["title"],
                         "year": bibliography.get("year") or paper_record["year"]}
         if request.args.get("download") == "text":
-            response = Response(project_edit.document_draft(project_edit.document_units(evidence._bundle, source["id"])),
+            response = Response(project_edit.document_text(evidence._bundle, source["id"]),
                                 mimetype="text/plain")
             response.headers["Content-Disposition"] = 'attachment; filename="clear-text-draft.txt"'
             response.headers["Cache-Control"] = "no-store"
@@ -3404,18 +3433,24 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                          + ('The latest text below is published for AI retrieval. ' if text_status == "published"
                             else 'AI still uses the previously published version, not the latest draft below. ')
                          + f'<a href="{escape(active_url, quote=True)}">Open RAG/MCP</a>.</p>')
-            if any(item["truncated"] or not item["text"] for item in units):
+            display_units = documents or page_units
+            if any(item["truncated"] or not item["text"] for item in display_units):
                 body += '<p role="alert">Some extracted text is incomplete or missing. Check the original PDF.</p>'
             body += '<article id="document-text" aria-label="Current clear text">'
-            for item in units:
+            figure_prefixes = ["/library/paper/pdf-page?" + urlencode({
+                "id": paper_record["id"], "page": item["citation"]["locator"]["pdf_page"],
+                "sha256": source["sha256"],
+            }) + "&xref=" for item in page_units]
+            for item in display_units:
                 locator = item["citation"]["locator"]
                 figure_prefix = ("/library/paper/pdf-page?" + urlencode({
                     "id": paper_record["id"], "page": locator["pdf_page"], "sha256": source["sha256"],
                 }) + "&xref=") if locator["kind"] == "pdf" else None
                 body += (f'<div id="{escape(item["id"], quote=True)}" class="paper-clear-text markdown">'
-                         + clear_text_html(item["text"], figure_prefix=figure_prefix) + '</div>')
+                         + clear_text_html(item["text"], figure_prefix=figure_prefix,
+                                           figure_prefixes=figure_prefixes if documents else ()) + '</div>')
                 inline_tables = [table for table in tables
-                                 if table["citation"]["locator"] == item["citation"]["locator"]]
+                                 if documents or table["citation"]["locator"] == item["citation"]["locator"]]
                 if inline_tables:
                     body += rendered_tables(inline_tables)
             body += '</article></section>'
@@ -3432,7 +3467,11 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                 +
                 'Corrections are operator assertions, not independent scientific validation.</p>')
                 + f'<p>DOI: <code>{escape(source["doi"])}</code>.</p>')
-        if whole_document:
+        if plain_document:
+            body += ('<p>Edit the whole document without page markers. Citations identify the paper and its '
+                     'marked sections, tables and figures; they do not identify PDF pages. Existing published '
+                     'text remains unchanged until you publish this draft.</p>')
+        elif whole_document:
             body += ('<p>Edit the entire document below and save all pages together. '
                      'Keep every <code>[[PAGE …]]</code> marker unchanged and in order, with two newlines before each '
                      'marker after the first. Text between markers belongs to that PDF page for citations. '
@@ -3480,7 +3519,14 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                  '<button type="button" class="secondary" data-command="link">Add link</button>'
                  '<button type="button" class="secondary" data-command="unlink">Remove link</button>'
                  '</div><div id="visual-editor" hidden></div>')
-        if whole_document:
+        if plain_document:
+            body += ('<label for="edit-text">Whole document Markdown</label>'
+                     f'<textarea id="edit-text" name="text" rows="40" maxlength="{project_edit.DOCUMENT_TEXT_LIMIT}">'
+                     f'{value("text", project_edit.document_text(evidence._bundle, source["id"]))}</textarea>')
+            body += ('</div><label for="clear-text-file">Or import a UTF-8 clear-text / Markdown draft</label>'
+                     '<input type="file" id="clear-text-file" name="clear_text_file" accept=".txt,.md,text/plain,text/markdown">'
+                     '<p>An uploaded file replaces the text field when saving.</p>')
+        elif whole_document:
             body += ('<label for="edit-text">Full retained document text with page-boundary markers</label>'
                      f'<textarea id="edit-text" name="text" rows="40" maxlength="{project_edit.DOCUMENT_TEXT_LIMIT}">'
                      f'{value("text", project_edit.document_draft(project_edit.document_units(evidence._bundle, source["id"])))}</textarea>')
@@ -3521,7 +3567,7 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
             body += ('<p>Tables cover the entire document. Include a <code>unit_id</code> to identify each table’s '
                      'PDF page. Keep existing table IDs and page assignments unchanged.</p><ul>'
                      + "".join(f'<li>{escape(quality_location(item["citation"]["locator"]))}: '
-                               f'<code>{escape(item["id"])}</code></li>' for item in units) + '</ul>')
+                               f'<code>{escape(item["id"])}</code></li>' for item in page_units) + '</ul>')
         body += ('<details><summary>New table example</summary><pre>'
                  + escape(json.dumps([{**({"unit_id": unit_id} if whole_document else {}),
                                        "id": "", "title": "Table 1", "headers": ["Measure", "Value"],
@@ -3551,7 +3597,7 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                     _, source = paper_source(paper)
                     if not source or source["id"] != request.form.get("source_id", ""):
                         raise ValueError("Select the source belonging to this paper")
-                if request.form.get("scope", "page") not in {"page", "document"}:
+                if request.form.get("scope", "page") not in {"page", "document", "document_plain"}:
                     raise ValueError("Unknown correction scope")
                 if request.form.get("action") == "publish":
                     options = {"source_id": request.form.get("source_id", ""),
@@ -3591,7 +3637,8 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                     bibliography={key: request.form.get(key, "") for key in project_edit.BIB_FIELDS},
                     source_url=request.form.get("source_url", ""), tables=tables,
                     reviewer=request.form.get("reviewer", ""), reason=request.form.get("reason", ""),
-                    whole_document=request.form.get("scope", "page") == "document")
+                    whole_document=request.form.get("scope", "page") in {"document", "document_plain"},
+                    plain_document=request.form.get("scope", "page") == "document_plain")
                 if current_store:
                     current_paper_edit("save", revision=request.form.get("snapshot_id", ""), **options)
                 else:
@@ -4001,6 +4048,7 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
             "Awaiting PDF means no PDF is attached, not that a download has been attempted. "
             "Discovery alone does not add papers to your Core papers or make them available to AI. "
             "Attaching a PDF creates an extraction draft. An admin must publish clear text before AI retrieval. "
+            "A Draft revision alongside Published means the earlier published text remains active for retrieval. "
             "A resolved DOI and title are required; inspect each PDF before confirming.</p>")
             + '<p><a href="/discovery">Manage library</a> · '
             '<a href="/settings#add-core-papers">Add/import Core papers</a></p>'
@@ -4075,7 +4123,11 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                 + '</th>'
                 f'<td><code>{paper_link(row["doi"] or "Unresolved", row["doi"])}</code></td>'
                 f'<td>{escape(row["library_groups"])}</td>'
-                f'<td>{badge(row["status"])}</td>'
+                + ('<td><div class="library-status">'
+                   '<span class="badge warn">Draft revision</span>'
+                   '<span class="badge ok">Published</span></div></td>'
+                   if row["status"] == project_index.LABELS["draft_revision"]
+                   else f'<td>{badge(row["status"])}</td>')
                 + "".join(f'<td>{escape(row[field]) if row[field] else "—"}</td>'
                           for field in ("first_author", "year", "journal"))
                 + '<td>' + pdf_link + '</td></tr>')
@@ -5272,8 +5324,12 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                 if unit_offset + 25 < len(units):
                     body += " | " + link({"finding": selected, "unit_offset": unit_offset + 25}, "Next locations")
             if unit_id:
-                context = evidence.source_context(unit_id, offset=text_offset)
+                replaced = not any(unit["id"] == unit_id for unit in units)
+                context = evidence.source_context(unit_id, offset=text_offset, include_replaced=replaced)
                 body += "<h3>Retained text (compare with the original)</h3>"
+                if replaced:
+                    body += ("<p>This is the retained page extraction, not the current document transcription "
+                             "used for retrieval.</p>")
                 body += (f"<pre>{escape(context['record']['text'])}</pre>" if context["total_characters"] else
                          "<p><strong>No text was extracted at this location.</strong> There is nothing to compare here "
                          "until you open the original. Use the neighbouring text below to locate it.</p>")
@@ -5340,12 +5396,14 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                          '<p>The reported error remains a blocker until corrected in a new evidence version.</p>'
                          + action_form("problem", operator_fields, "Report error") + '</details>')
             if project_root and cid == "core":
+                has_document = any(unit["citation"]["locator"]["kind"] == "pdf_document" for unit in units)
                 if unit_id:
                     body += ('<p><a class="button" href="'
                              + escape(paper_url(collections.publication(finding["publication_id"])) + "&"
-                                      + urlencode({"unit_id": unit_id, "mode": "edit", "scope": "page"}), quote=True)
+                                      + urlencode({"unit_id": unit_id, "mode": "edit",
+                                                   "scope": "document_plain" if has_document else "page"}), quote=True)
                              + '#page-editor">Edit extracted data</a></p>')
-                elif finding["code"] == "missing_unit":
+                elif finding["code"] == "missing_unit" and not has_document:
                     body += ('<details><summary>Add missing page text</summary>'
                              '<p>Enter the complete transcription after comparing with the original PDF. '
                              + ('Saving changes the draft only; publish separately to update AI evidence.</p>'
@@ -5357,6 +5415,9 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                                  '<label><input type="checkbox" name="checked" value="yes" required> '
                                  'I checked this transcription against the original PDF and want to save it.</label>',
                                  "Save missing page") + '</details>')
+                elif finding["code"] == "missing_unit":
+                    body += ('<p>Correct missing text in the whole-document editor; retained page units '
+                             'are no longer editable.</p>')
             elif unit_id or finding["code"] == "missing_unit":
                 body += '<p>Text editing is available in private project libraries.</p>'
             body += "<details><summary>Technical identifiers (for troubleshooting)</summary><dl>" + "".join(

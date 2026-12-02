@@ -904,12 +904,12 @@ def main():
     migration = commands.add_parser("migrate-text-workflow", help="Separate editorial drafts from retrieval")
     migration.add_argument("--withdraw-existing", action="store_true",
                            help="Withdraw active text pending admin publication; historical snapshots remain")
-    text = commands.add_parser("import-text", help="Save a UTF-8 page-marked clear-text draft")
+    text = commands.add_parser("import-text", help="Save a UTF-8 clear-text draft")
     text.add_argument("--doi", required=True)
     text.add_argument("--file", type=Path, required=True)
     text.add_argument("--reviewer", required=True)
     text.add_argument("--reason", required=True)
-    export_text = commands.add_parser("export-text", help="Export a page-marked UTF-8 draft for external editing")
+    export_text = commands.add_parser("export-text", help="Export a UTF-8 draft for external editing")
     export_text.add_argument("--doi", required=True)
     export_text.add_argument("--file", type=Path, required=True)
     publish = commands.add_parser("publish-text", help="Explicitly publish admin-checked clear text for RAG")
@@ -1073,10 +1073,14 @@ def main():
             source = next((s for s in bundle["sources"] if s["doi"] == citation_neighborhood.doi(args.doi)), None)
             if source is None:
                 raise ValueError("Attach the source PDF before providing clear text")
+            has_document = any(unit["citation"]["source_id"] == source["id"]
+                               and unit["citation"]["locator"]["kind"] == "pdf_document"
+                               for unit in bundle["units"])
             if args.command == "export-text":
                 units = project_edit.document_units(bundle, source["id"])
                 with args.file.open("x", encoding="utf-8") as stream:
-                    stream.write(project_edit.document_draft(units))
+                    stream.write(project_edit.document_text(bundle, source["id"]) if has_document
+                                 else project_edit.document_draft(units))
                 result = {"file": str(args.file), "editorial_snapshot": current.release_id, "status": "draft"}
             elif args.command == "publish-text":
                 result = project_text.publish(args.root, snapshot_id=args.snapshot_id, source_id=source["id"],
@@ -1097,6 +1101,7 @@ def main():
                     raise ValueError("Clear text must be UTF-8 encoded") from error
                 result = project_edit.correct(args.root, snapshot_id=current.release_id, source_id=source["id"],
                     unit_id=units[0]["id"], text=text, whole_document=True,
+                    plain_document=has_document,
                     bibliography={k: v or "" for k, v in source["bibliography"].items()},
                     source_url=source["url"] or "", tables=tables, reviewer=args.reviewer,
                     reason=args.reason, checked=False)

@@ -49,15 +49,16 @@ DESCRIPTIONS = {
     "get_claim": "Complete claim, numerical context, adjustment, citations and linked source issues.",
     "get_source_context": "Short source passage with original PDF or Office locator; permissions apply. "
                           "Optional passage_context describes the unit separately from the source text; "
-                          "source_spans lists every contributing PDF page for document chunks. "
+                          "source_spans lists contributing source locations for document chunks. "
                           "Follow next_offset, or use reading_parts offsets to read a table row (with its header "
                           "and notes), figure panel, or reference entry. Offsets are in the same pinned unit.",
     "get_source_document": "Read one retained PDF as continuous text in original page order. Get source_id from "
                            "list_sources or a passage citation. Keep one collection and snapshot_id pinned; "
                            "follow next_offset with the same source_id until null. Offsets count characters, "
-                           "including two newlines between pages. segments map each returned passage to its "
-                           "original unit, PDF page, checksum and extraction/OCR warnings. Pages are joined, "
-                           "not repaired: missing text and split words are not guessed. Not the original PDF.",
+                           "including two newlines between legacy page units. segments map each returned passage "
+                           "to its source unit, locator, checksum and extraction/OCR warnings. Document-level "
+                           "transcriptions have no PDF page citations. Missing text and split words are not "
+                           "guessed. Not the original PDF.",
     "get_table": "Page through source table records with headers, units, footnotes and caveats repeated.",
     "get_source_issue": "Source discrepancy, ambiguity, clarification or resolved acquisition note with anchors.",
     "get_related_evidence": "Qualified relationships, including reuse/overlap; no edge does not imply independence.",

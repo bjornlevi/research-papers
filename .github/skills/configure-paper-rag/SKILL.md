@@ -24,8 +24,8 @@ published clear text, not an unpublished editorial draft.
    Do not assume block numbers from an older snapshot still refer to the same
    text.
 3. **Design passages around evidence.**
-   - Start from the app's suggestions and use whole pages if custom passages
-     do not provide a measurable improvement.
+   - Start from the app's suggestions and use whole-document or legacy
+     whole-page retrieval if custom passages do not measurably improve results.
    - Keep findings with the population, comparison, outcome, and qualifications
      needed to interpret them. Keep table headers, rows, units, denominators,
      and footnotes together; keep figure labels and shared captions accessible.
@@ -33,8 +33,9 @@ published clear text, not an unpublished editorial draft.
      counts. Preserve continuous coverage of the document when using numbered
      ranges; avoid gaps and accidental separation of notes from the evidence
      they qualify.
-   - PDF pages remain citation anchors. A passage may span pages; verify all
-     relevant page citations and source context.
+   - Document-mode citations identify the paper and available section and
+     figure/table labels, not PDF pages. Legacy passages may span PDF pages;
+     verify all relevant source spans and citations.
 4. **Add editorial search terms only where useful.** Use the RAG/MCP editor's
    extra-search-terms field for accurate synonyms, alternate wording, or
    concise descriptions that help readers find the printed evidence. These
@@ -45,12 +46,12 @@ published clear text, not an unpublished editorial draft.
    was, so frequency questions can find relevant evidence.
 5. **Create paper-grounded benchmark checks.** Include varied questions about
    the main finding, population/denominator, tables or figures, methods,
-   limitations, and useful paraphrases. For each check, provide the exact PDF
-   page and a short exact excerpt from the published text. Include a frequency
-   question when the paper reports counts or proportions. Do not use a query
-   whose excerpt is not present on its selected page.
+   limitations, and useful paraphrases. For each check, provide a short exact
+   excerpt from the published text, and the exact PDF page for legacy page-based
+   evidence. Review saved page-specific checks after document conversion.
+   Include a frequency question when the paper reports counts or proportions.
 6. **Preview and compare.** Run each saved check for both live retrieval and
-   the proposed draft. Inspect result order, source excerpts, page citations,
+   the proposed draft. Inspect result order, source excerpts, citations,
    table notes, and relevant context—not just whether a passage appears.
    Compare with the baseline and adjust boundaries or labels only to address
    observed misses. A rank check evaluates retrieval, not generated-answer

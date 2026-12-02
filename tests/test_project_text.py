@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -56,6 +57,23 @@ class ProjectTextTests(unittest.TestCase):
             "snapshot_id": project_text.editorial_store(self.root).current().release_id,
             "source_id": self.source["id"], "reviewer": "Synthetic admin",
             "reason": "Checked synthetic transcription", "checked": True, **changes})
+
+    def test_command_line_round_trip_for_document_transcription(self):
+        project_edit.correct(
+            self.root, snapshot_id=self.editorial.release_id, source_id=self.source["id"],
+            unit_id=self.units[0]["id"], text="Continuous original text.", whole_document=True,
+            plain_document=True, bibliography={key: value or "" for key, value in self.source["bibliography"].items()},
+            source_url=self.source["url"], tables=[], reviewer="Manager", reason="Compared", checked=False)
+        path = self.root.parent / "draft.txt"
+        command = [str(Path(sys.executable).parent / "research-project"), "--root", str(self.root)]
+        subprocess.run([*command, "export-text", "--doi", self.source["doi"], "--file", str(path)],
+                       capture_output=True, text=True, check=True)
+        self.assertEqual(path.read_text(), "Continuous original text.")
+        path.write_text("Continuous corrected text.")
+        subprocess.run([*command, "import-text", "--doi", self.source["doi"], "--file", str(path),
+                        "--reviewer", "Manager", "--reason", "Corrected"], capture_output=True, text=True, check=True)
+        bundle = project_text.editorial_store(self.root).current().snapshots["core"]._bundle
+        self.assertEqual(project_edit.document_text(bundle, self.source["id"]), "Continuous corrected text.")
 
     def test_exact_evidence_through_mcp(self):
         edited = (
@@ -414,6 +432,11 @@ class ProjectTextTests(unittest.TestCase):
         hits = published.call("search_evidence", {"query": "Cleantoken"})["result"]["items"]
         self.assertEqual(len(hits), 2)
         self.assertEqual(project_library.status(self.root)["papers"][0]["status"], "published")
+        client = web_server.create_app(registry=self.root / "registry", project_root=self.root,
+            profiles={"private_context"}, allowed_collections={"core"}, default_collections=["core"]).test_client()
+        base = "http://localhost:8080"
+        self.assertIn('<span class="badge ok">Published for retrieval</span>',
+                      client.get("/library", base_url=base).text)
         self.assertEqual(published.snapshots["core"]._bundle["units"][0]["human_verification"], "reviewed")
         self.assertNotIn("not published for retrieval", published.snapshots["core"]._bundle["sources"][0]["provenance"])
         self.assertIn("publication audit", published.snapshots["core"]._bundle["sources"][0]["provenance"])
@@ -422,6 +445,12 @@ class ProjectTextTests(unittest.TestCase):
         args.update(snapshot_id=draft.release_id, text=args["text"].replace("Cleantoken", "Newdrafttoken"))
         project_edit.correct(self.root, **args)
         self.assertEqual(project_library.status(self.root)["papers"][0]["status"], "draft_revision")
+        for status in ("draft", "published"):
+            listing = client.get(f"/library?status={status}", base_url=base)
+            self.assertEqual(listing.status_code, 200)
+            self.assertIn('<span class="badge warn">Draft revision</span>'
+                          '<span class="badge ok">Published</span>', listing.text)
+            self.assertIn("earlier published text remains active for retrieval", listing.text)
         self.assertEqual(public.call("search_evidence", {"query": "Newdrafttoken"})["result"]["items"], [])
         self.assertEqual(len(public.call("search_evidence", {"query": "Cleantoken"})["result"]["items"]), 2)
         self.assertEqual(public.load(initial).snapshots["core"]._bundle["units"], [])
@@ -570,7 +599,7 @@ class ProjectTextTests(unittest.TestCase):
                 self.assertEqual(redirected.headers["Cache-Control"], "no-store")
                 if options == "download=text":
                     self.assertEqual(redirected.mimetype, "text/plain")
-                    self.assertEqual(redirected.text, project_edit.document_draft(self.units))
+                    self.assertEqual(redirected.text, project_edit.document_text(self.bundle, self.source["id"]))
                 else:
                     self.assertIn(b'aria-label="Paper views"', redirected.data)
                     self.assertIn(b'id="edit-text"', redirected.data)
@@ -589,7 +618,7 @@ class ProjectTextTests(unittest.TestCase):
         url = "/library/paper?id=doi%3A10.0000%2Ftext"
         html = client.get(url, base_url=base).text
         editor_url = unescape(re.search(r'href="([^"]+)">Edit</a>', html).group(1))
-        editor = client.get(editor_url, base_url=base).text
+        editor = client.get(editor_url.replace("#page-editor", "&scope=document#page-editor"), base_url=base).text
         form = {name: unescape(re.search(fr'name="{name}" value="([^"]*)"', editor).group(1))
                 for name in ("token", "doi", "unit_id", "source_id", "snapshot_id", "scope")}
         form.update({k: v or "" for k, v in self.source["bibliography"].items()})
@@ -968,7 +997,7 @@ class ProjectTextTests(unittest.TestCase):
             profiles={"private_context"}, allowed_collections={"core"}, default_collections=["core"])
         client = app.test_client()
         base = "http://localhost:8080"
-        html = client.get("/library/paper?id=doi%3A10.0000%2Ftext&mode=edit", base_url=base).get_data(as_text=True)
+        html = client.get("/library/paper?id=doi%3A10.0000%2Ftext&mode=edit&scope=document", base_url=base).get_data(as_text=True)
         form = {name: re.search(fr'name="{name}" value="([^"]*)"', html).group(1)
                 for name in ("token", "doi", "unit_id", "source_id", "snapshot_id", "scope")}
         form.update({k: v or "" for k, v in self.source["bibliography"].items()})

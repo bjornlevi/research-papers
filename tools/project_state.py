@@ -296,7 +296,8 @@ def _validate_rag(state, editorial_ids, published):
                     anchor = draft["term_anchors"].get(key)
                     if (not isinstance(anchor, dict) or set(anchor) != {"digest", "excerpt", "page"}
                             or not isinstance(anchor["excerpt"], str)
-                            or type(anchor["page"]) is not int or anchor["page"] < 1):
+                            or (anchor["page"] is not None
+                                and (type(anchor["page"]) is not int or anchor["page"] < 1))):
                         raise ValueError("Saved RAG term anchor is missing or invalid")
                     collections.digest(anchor["digest"])
             if draft["content_identity"] == identity:
@@ -308,7 +309,7 @@ def _validate_rag(state, editorial_ids, published):
         for check in checks:
             if (not isinstance(check, dict) or set(check) != {"id", "query", "page", "excerpt"}
                     or not isinstance(check["query"], str) or not isinstance(check["excerpt"], str)
-                    or type(check["page"]) is not int or check["page"] < 1
+                    or (check["page"] is not None and (type(check["page"]) is not int or check["page"] < 1))
                     or not 8 <= len(check["excerpt"]) <= 500):
                 raise ValueError("Invalid saved search check")
             expected = releases.sha256(releases.encode(
