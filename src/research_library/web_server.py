@@ -53,15 +53,17 @@ def help_note(label, body):
             f'<div class="help-content"><strong>{escape(label)}</strong>{body}</div></details>')
 
 
-def clear_text_html(text, *, figure_prefix=None, figure_prefixes=()):
+def clear_text_html(text, *, figure_prefix=None, figure_prefixes=(), crop_prefixes=()):
     renderer = MarkdownIt("commonmark", {"html": False, "breaks": True})
     renderer.enable("table")
 
     def render_image(tokens, index, options, env):
         token = tokens[index]
         src = token.attrGet("src") or ""
-        if any(re.fullmatch(re.escape(prefix) + r"[1-9][0-9]{0,8}", src)
-               for prefix in (*figure_prefixes, *([figure_prefix] if figure_prefix else []))):
+        if (any(re.fullmatch(re.escape(prefix) + r"[1-9][0-9]{0,8}", src)
+                for prefix in (*figure_prefixes, *([figure_prefix] if figure_prefix else [])))
+                or any(re.fullmatch(re.escape(prefix) + r"[0-9]{1,5}(?:,[0-9]{1,5}){3}", src)
+                       for prefix in crop_prefixes)):
             token.attrSet("class", "paper-pdf-page")
             return renderer.renderer.image(tokens, index, options, env)
         return escape(renderer.renderer.renderInlineAsText(token.children or [], options, env))
@@ -895,6 +897,9 @@ main.library-page{max-width:none}
 .paper-content-heading{display:flex;justify-content:space-between;align-items:center;gap:1rem}
 .paper-clear-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.75}
 .paper-clear-text.markdown{white-space:normal}
+.markdown-table-scroll th,.markdown-table-scroll td{overflow-wrap:normal}
+.markdown-table-scroll th{white-space:normal}
+.markdown-table-scroll thead th:first-child:nth-last-child(n+4){min-width:12rem}
 .paper-editor-page{max-width:none}
 main form.paper-edit-form{max-width:none;width:100%;display:block}
 .paper-edit-form>label,.paper-edit-form>input,.paper-edit-form>textarea{display:block;max-width:48rem}
@@ -3193,13 +3198,18 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
         return send_file(path, mimetype="application/pdf", as_attachment=False,
                          download_name="paper.pdf", conditional=True)
 
+    image_lookup_lock = threading.Lock()
+
     def paper_pdf_image():
         params = set(request.args)
-        if not project_root or params not in ({"id", "page"}, {"id", "page", "sha256", "xref"}):
+        if not project_root or params not in ({"id", "page"}, {"id", "page", "sha256", "xref"},
+                                               {"id", "page", "sha256", "clip"}):
             raise ValueError("Select one private project PDF page")
         from .build import project_index
         import pymupdf
-        paper = indexed_paper(request.args["id"])
+        # Paper detail uses a nonblocking writer lock; serialize simultaneous image lookups.
+        with image_lookup_lock:
+            paper = indexed_paper(request.args["id"])
         _, source = paper_source(paper)
         path = local_paper_pdf(source)
         if path is None:
@@ -3209,6 +3219,16 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
             if not 1 <= number <= len(document):
                 raise ValueError("Invalid PDF page")
             pdf_page = document[number - 1]
+            if "clip" in params:
+                clip = request.args["clip"]
+                if request.args["sha256"] != source["sha256"] or not re.fullmatch(
+                        r"[0-9]{1,5}(?:,[0-9]{1,5}){3}", clip):
+                    raise ValueError("Invalid PDF crop")
+                rect = pymupdf.Rect(*(int(value) for value in clip.split(",")))
+                if rect.is_empty or not pdf_page.rect.contains(rect):
+                    raise ValueError("PDF crop must be within the page")
+                image = pdf_page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5), clip=rect, alpha=False)
+                return Response(image.tobytes("png"), mimetype="image/png")
             if "xref" in params:
                 xref = int(request.args["xref"])
                 if request.args["sha256"] != source["sha256"] or xref <= 0 or not any(
@@ -3441,14 +3461,23 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                 "id": paper_record["id"], "page": item["citation"]["locator"]["pdf_page"],
                 "sha256": source["sha256"],
             }) + "&xref=" for item in page_units]
+            crop_prefixes = ["/library/paper/pdf-page?" + urlencode({
+                "id": paper_record["id"], "page": item["citation"]["locator"]["pdf_page"],
+                "sha256": source["sha256"],
+            }) + "&clip=" for item in page_units]
             for item in display_units:
                 locator = item["citation"]["locator"]
                 figure_prefix = ("/library/paper/pdf-page?" + urlencode({
                     "id": paper_record["id"], "page": locator["pdf_page"], "sha256": source["sha256"],
                 }) + "&xref=") if locator["kind"] == "pdf" else None
+                crop_prefix = ("/library/paper/pdf-page?" + urlencode({
+                    "id": paper_record["id"], "page": locator["pdf_page"], "sha256": source["sha256"],
+                }) + "&clip=") if locator["kind"] == "pdf" else None
                 body += (f'<div id="{escape(item["id"], quote=True)}" class="paper-clear-text markdown">'
                          + clear_text_html(item["text"], figure_prefix=figure_prefix,
-                                           figure_prefixes=figure_prefixes if documents else ()) + '</div>')
+                                           figure_prefixes=figure_prefixes if documents else (),
+                                           crop_prefixes=crop_prefixes if documents else
+                                           ((crop_prefix,) if crop_prefix else ())) + '</div>')
                 inline_tables = [table for table in tables
                                  if documents or table["citation"]["locator"] == item["citation"]["locator"]]
                 if inline_tables:

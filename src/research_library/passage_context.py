@@ -7,6 +7,7 @@ from . import chunks
 
 _HEADING = re.compile(r"^[ ]{0,3}(#{1,6})[ \t]+(.+?)\s*$")
 _FENCE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
+_HORIZONTAL_RULE = re.compile(r"(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,}")
 _LABEL = re.compile(
     r"^[ ]{0,3}(?P<bold>\*\*|__)?(?P<label>(?:Figure|Table)[ \t]+[A-Za-z]?\d+[A-Za-z]?"
     r"(?:[ \t]+\([A-Za-z0-9]+\))?)"
@@ -41,6 +42,11 @@ def blocks(units, *, title=None, spans=None):
         standalone = None
         for start, end in spans[unit["id"]] if spans is not None else chunks.paragraphs(text):
             paths, labels = [], []
+            if fence is None and _HORIZONTAL_RULE.fullmatch(text[start:end].strip()):
+                headings = {}
+                details.append((paths, labels))
+                standalone = None
+                continue
             for line in text[start:end].splitlines():
                 match = _FENCE.match(line)
                 if match:

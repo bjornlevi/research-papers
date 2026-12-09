@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 from pathlib import Path
@@ -6,6 +7,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 from html import unescape
@@ -16,7 +19,7 @@ import pymupdf
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from research_library import collections, passage_context, server, web_server
-from research_library.build import literature_text, project_chunks, project_edit, project_library, project_purge, project_text
+from research_library.build import literature_text, project_chunks, project_edit, project_index, project_library, project_purge, project_text
 
 
 class ProjectTextTests(unittest.TestCase):
@@ -509,6 +512,64 @@ class ProjectTextTests(unittest.TestCase):
         for change in ({"sha256": "0" * 64}, {"xref": xref + 100}, {"page": 2}):
             rejected = client.get("/library/paper/pdf-page?" + urlencode(query | change), base_url=base)
             self.assertIn(rejected.status_code, (400, 404))
+
+    def test_draft_renders_checksum_bound_pdf_crop(self):
+        prefix = ("/library/paper/pdf-page?" + urlencode({
+            "id": "doi:10.0000/text", "page": 1, "sha256": self.source["sha256"],
+        }) + "&clip=")
+        url = prefix + "40,30,150,90"
+        project_edit.correct(
+            self.root, snapshot_id=self.editorial.release_id, source_id=self.source["id"],
+            unit_id=self.units[0]["id"], text=f"![PDF screenshot]({url})",
+            bibliography={key: value or "" for key, value in self.source["bibliography"].items()},
+            source_url="", tables=[], reviewer="Manager", reason="Add PDF screenshot", checked=False)
+        client = web_server.create_app(registry=self.root / "registry", project_root=self.root,
+            profiles={"private_context"}, allowed_collections={"core"}, default_collections=["core"]).test_client()
+        base = "http://localhost:8080"
+        paper = client.get("/library/paper?id=doi%3A10.0000%2Ftext", base_url=base)
+        self.assertIn(f'<img src="{url.replace("&", "&amp;")}"'.encode(), paper.data)
+        asset = client.get(url, base_url=base)
+        self.assertEqual(asset.status_code, 200)
+        self.assertEqual(asset.mimetype, "image/png")
+        image = pymupdf.Pixmap(asset.data)
+        self.assertEqual((image.width, image.height), (165, 90))
+        for invalid in ("0,0,0,20", "150,30,40,90", "0,0,9999,20", "1,2,3", "-1,0,10,10"):
+            self.assertEqual(client.get(prefix + invalid, base_url=base).status_code, 400)
+        self.assertEqual(client.get(url.replace(self.source["sha256"], "0" * 64),
+                                    base_url=base).status_code, 400)
+        self.assertNotIn("<img", web_server.clear_text_html(f"![Remote](https://example.org/crop.png)",
+                                                             crop_prefixes=(prefix,)))
+
+    def test_simultaneous_pdf_images_serialize_paper_lookups(self):
+        app = web_server.create_app(registry=self.root / "registry", project_root=self.root,
+            profiles={"private_context"}, allowed_collections={"core"}, default_collections=["core"])
+        url = "/library/paper/pdf-page?id=doi%3A10.0000%2Ftext&page=1"
+        detail = project_index.paper_detail
+        guard = threading.Lock()
+        active = 0
+        max_active = 0
+
+        def delayed_detail(*args, **kwargs):
+            nonlocal active, max_active
+            with guard:
+                active += 1
+                max_active = max(max_active, active)
+            try:
+                time.sleep(0.03)
+                return detail(*args, **kwargs)
+            finally:
+                with guard:
+                    active -= 1
+
+        def fetch(_):
+            with app.test_client() as client:
+                return client.get(url, base_url="http://localhost:8080").status_code
+
+        with patch.object(project_index, "paper_detail", side_effect=delayed_detail):
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                statuses = list(executor.map(fetch, range(4)))
+        self.assertEqual(statuses, [200] * 4)
+        self.assertEqual(max_active, 1)
 
     def test_paper_tabs_show_inline_tables_and_private_checksum_bound_pdf(self):
         project_edit.correct(self.root,
