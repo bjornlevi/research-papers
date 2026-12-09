@@ -315,6 +315,10 @@ Clear text can display an embedded JPEG or PNG from the matching local PDF
 page. Its Markdown image link identifies the paper, page, PDF checksum, and
 embedded image object. External images are not loaded. Use Markdown source
 mode to edit drafts containing image markup.
+For vector figures, a clearly labeled PDF screenshot can instead use the
+checksum-bound page URL with `&clip=x0,y0,x1,y1`, using integer PDF-point
+coordinates within that page. Keep the caption and a link to the original page;
+the screenshot is a page rendering, not an extracted embedded image.
 
 ### Track current Markdown in Git
 
@@ -647,6 +651,8 @@ Use **Advanced: edit numbered ranges** to type ranges or to overlap them
 Use **Reference: numbered source text** to look up those numbers by section.
 The opening group uses the published paper title when it has no section
 heading. The title is document metadata, not a parent section.
+A standalone Markdown horizontal rule resets inherited section context, so
+following text without a heading is not attributed to the preceding section.
 Leave ranges blank to use whole-document or legacy whole-page retrieval. Existing
 page-bound plans stay active until replaced; their block numbers are not
 silently reused in the new editor.

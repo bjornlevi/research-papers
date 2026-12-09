@@ -70,3 +70,24 @@ class PassageContextTests(unittest.TestCase):
             "section_paths": [["Results", "Follow-up"], ["References"]],
             "elements": [{"kind": "figure", "label": "Figure 1", "role": "description"}],
         })
+
+    def test_horizontal_rule_resets_inherited_section_context(self):
+        units = [{"id": "p1", "text": "## Plain language summary\n\nSummary text.\n\n---\n\n"
+                  "Article body without a heading.\n\n## Results\n\nResult text."}]
+        blocks = passage_context.document_blocks(units)
+        contexts = {
+            unit["text"][start:end].strip(): passage_context.describe(None, [context])["section_paths"]
+            for unit, start, end, context in blocks
+        }
+        summary = next(path for text, path in contexts.items() if "Summary text." in text)
+        article = next(path for text, path in contexts.items() if "Article body" in text)
+        results = next(path for text, path in contexts.items() if "Result text." in text)
+        self.assertEqual(summary, [["Plain language summary"]])
+        self.assertEqual(article, [])
+        self.assertEqual(results, [["Results"]])
+
+    def test_horizontal_rule_in_fenced_code_does_not_reset_section_context(self):
+        pages = passage_context.blocks([{"id": "p1", "text": "## Results\n\nResult text.\n\n"
+                                         "```\n---\n```\n\nMore results."}])
+        context = passage_context.describe(None, pages["p1"])
+        self.assertEqual(context["section_paths"], [["Results"]])
