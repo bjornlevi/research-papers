@@ -2964,10 +2964,15 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                  f'<input type="hidden" name="snapshot_id" value="{publication["snapshot"]}">')
         saved_plans = draft["plans"] if draft is not None and not stale else active
         saved = saved_plans.get(anchor)
-        block_version = (2 if form.get("block_version") == "2" else 1) if form is not None else (
+        block_version = (int(form["block_version"]) if form.get("block_version") in ("1", "2", "3") else 1) if form is not None else (
             saved.get("block_version", 1) if isinstance(saved, dict) else
             2 if any("\r\n" in unit["text"] for unit in units) else 1)
         blocks = passage_context.document_blocks(units, title=title, block_version=block_version)
+        if form is None and not isinstance(saved, dict):
+            reference_blocks = passage_context.document_blocks(units, title=title, block_version=3)
+            if [(unit["id"], start, end) for unit, start, end, _ in reference_blocks] != [
+                    (unit["id"], start, end) for unit, start, end, _ in blocks]:
+                block_version, blocks = 3, reference_blocks
         suggestions = project_chunks.suggestions(blocks)
         suggested_value = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in suggestions)
         carried = {}

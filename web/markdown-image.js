@@ -3,14 +3,34 @@ import StarterKit from '@tiptap/starter-kit';
 
 export const PaperStarterKit = StarterKit.extend({
   addExtensions() {
-    return this.parent().map(extension => extension.name === 'paragraph' ? extension.extend({
-      parseMarkdown(token, helpers) {
-        if (token.tokens?.length === 1 && token.tokens[0].type === 'image') {
-          return helpers.createNode('paragraph', undefined, helpers.parseInline(token.tokens));
-        }
-        return this.parent(token, helpers);
-      },
-    }) : extension);
+    return this.parent().map(extension => {
+      if (extension.name === 'paragraph') {
+        return extension.extend({
+          parseMarkdown(token, helpers) {
+            if (token.tokens?.length === 1 && token.tokens[0].type === 'image') {
+              return helpers.createNode('paragraph', undefined, helpers.parseInline(token.tokens));
+            }
+            return this.parent(token, helpers);
+          },
+        });
+      }
+      if (extension.name === 'bulletList' || extension.name === 'orderedList') {
+        return extension.extend({
+          addAttributes() {
+            return { ...this.parent?.(), markdownLoose: { default: false, rendered: false } };
+          },
+          parseMarkdown(token, helpers) {
+            const result = this.parent(token, helpers);
+            if (!token.loose || !result || Array.isArray(result)) return result;
+            return { ...result, attrs: { ...result.attrs, markdownLoose: true } };
+          },
+          renderMarkdown(node, helpers) {
+            return node.content ? helpers.renderChildren(node.content, node.attrs?.markdownLoose ? '\n\n' : '\n') : '';
+          },
+        });
+      }
+      return extension;
+    });
   },
 });
 

@@ -236,7 +236,8 @@ Formatting is stored as Markdown, not HTML, and rendered in the paper's reading
 view. Saving a draft does not publish it.
 
 Markdown images appear as placeholders in the visual editor; their original
-markup is preserved, and can be edited in Markdown source. **Edit Markdown
+markup is preserved, and can be edited in Markdown source. Blank lines between
+list entries are preserved when editing. **Edit Markdown
 source** switches to the plain-text draft. This is also the fallback if JavaScript
 is unavailable or the draft contains HTML or image markup that the visual editor
 cannot safely preserve, including linked, formatted or reference-style images.
@@ -651,6 +652,9 @@ Use **Advanced: edit numbered ranges** to type ranges or to overlap them
 Use **Reference: numbered source text** to look up those numbers by section.
 The opening group uses the published paper title when it has no section
 heading. The title is document metadata, not a parent section.
+For new passage plans, individual Markdown list entries under a References or
+Bibliography heading are separate blocks, including in long bibliographies.
+Existing saved plans retain their original block numbering.
 A standalone Markdown horizontal rule resets inherited section context, so
 following text without a heading is not attributed to the preceding section.
 Leave ranges blank to use whole-document or legacy whole-page retrieval. Existing

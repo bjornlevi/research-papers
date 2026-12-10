@@ -69,7 +69,7 @@ def parse(units, form):
     if "ranges" not in form:
         raise ValueError("Reload the RAG/MCP tab to edit document ranges")
     block_version = form.get("block_version", "1")
-    if block_version not in ("1", "2"):
+    if block_version not in ("1", "2", "3"):
         raise ValueError("Invalid document block version")
     value = form["ranges"].strip()
     label_text = form.get("labels", "")
@@ -97,7 +97,7 @@ def parse(units, form):
         first, last = match.groups()
         ranges.append([int(first), int(last or first)])
     return {units[0]["id"]: {"ranges": ranges, **({"labels": labels} if labels else {}),
-                            **({"block_version": 2} if block_version == "2" else {})}}
+                            **({"block_version": int(block_version)} if block_version != "1" else {})}}
 
 
 def combined(snapshot, units, plans):

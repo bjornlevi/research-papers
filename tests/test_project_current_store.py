@@ -220,6 +220,75 @@ class ProjectCurrentStoreTests(unittest.TestCase):
         self.assertEqual(saved["rag"]["draft"]["plans"], modern)
         self.assertEqual(saved["published"]["chunk_plans"], {})
 
+    def test_long_bibliography_produces_versioned_suggestions_without_changing_live_search(self):
+        paper, revision = project_current_store.read_paper(self.store, self.source_id)
+        source = paper["editorial"]["source"]
+        refs = "".join(f"- **Author {i}, 2024** — " + "Synthetic reference text. " * 12 + "\n"
+                       for i in range(90))
+        text = "## Results\n\nSynthetic omega finding.\n\n## References\n\n" + refs
+        revision = project_current_store.save_draft(
+            self.store, revision=revision, source_id=self.source_id, unit_id=paper["editorial"]["units"][0]["id"],
+            text=text, bibliography={key: value or "" for key, value in source["bibliography"].items()},
+            source_url=source["url"] or "", tables=[], reviewer="Tester", reason="Synthetic document",
+            whole_document=True, plain_document=True)["revision"]
+        revision = project_current_store.publish(
+            self.store, revision=revision, source_id=self.source_id, reviewer="Tester",
+            reason="Compared", checked=True)["revision"]
+        snapshot, source, units, _ = project_current_store._rag_preview_state(self.store, self.source_id, revision)
+        old = passage_context.document_blocks(units, title=source["bibliography"]["title"], block_version=2)
+        new = passage_context.document_blocks(units, title=source["bibliography"]["title"], block_version=3)
+        self.assertEqual(project_chunks.suggestions(old), [])
+        ranges = project_chunks.suggestions(new)
+        self.assertTrue(ranges)
+        self.assertEqual((ranges[0][0], ranges[-1][1]), (1, len(new)))
+        value = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in ranges)
+        form = {"ranges": value, "block_version": "3"}
+        plan = project_chunks.parse(units, form)
+        records = releases.chunk_records(snapshot._bundle, plan)[units[0]["id"]]
+        self.assertEqual("".join(record["text"] for record in records), text)
+        self.assertTrue(all(len(record["text"]) <= 16000 for record in records))
+        self.assertTrue(project_current_store.preview_rag(
+            self.store, source_id=self.source_id, revision=revision, form=form, query="omega finding"))
+        client = web_server.create_app(current_store=self.store, project_root=self.root,
+                                       pdf_data_root=self.base, profiles={"private_context"}).test_client()
+        url = "/library/paper?" + urlencode({"id": "doi:" + source["doi"], "tab": "rag"})
+        html = client.get(url, base_url="http://localhost:8080").get_data(as_text=True)
+        self.assertIn('name="block_version" value="3"', html)
+        self.assertIn(value, html)
+        before, _ = project_current_store.read_paper(self.store, self.source_id)
+        revision = project_current_store.update_rag(
+            self.store, source_id=self.source_id, revision=revision, form=form)["revision"]
+        saved, _ = project_current_store.read_paper(self.store, self.source_id)
+        self.assertEqual(saved["rag"]["draft"]["plans"], plan)
+        self.assertEqual(saved["published"], before["published"])
+        html = client.get(url, base_url="http://localhost:8080").get_data(as_text=True)
+        self.assertIn('name="block_version" value="3"', html)
+
+    def test_saved_legacy_bibliography_ranges_keep_their_block_version(self):
+        paper, revision = project_current_store.read_paper(self.store, self.source_id)
+        source = paper["editorial"]["source"]
+        text = "## Results\n\nSynthetic result.\n\n## References\n\n- First reference.\n- Second reference.\n"
+        revision = project_current_store.save_draft(
+            self.store, revision=revision, source_id=self.source_id, unit_id=paper["editorial"]["units"][0]["id"],
+            text=text, bibliography={key: value or "" for key, value in source["bibliography"].items()},
+            source_url=source["url"] or "", tables=[], reviewer="Tester", reason="Synthetic document",
+            whole_document=True, plain_document=True)["revision"]
+        revision = project_current_store.publish(
+            self.store, revision=revision, source_id=self.source_id, reviewer="Tester",
+            reason="Compared", checked=True)["revision"]
+        snapshot, source, units, _ = project_current_store._rag_preview_state(self.store, self.source_id, revision)
+        legacy = passage_context.document_blocks(units, title=source["bibliography"]["title"], block_version=2)
+        self.assertGreater(len(passage_context.document_blocks(units, block_version=3)), len(legacy))
+        form = {"ranges": f"1-{len(legacy)}", "block_version": "2"}
+        revision = project_current_store.update_rag(
+            self.store, source_id=self.source_id, revision=revision, form=form)["revision"]
+        client = web_server.create_app(current_store=self.store, project_root=self.root,
+                                       pdf_data_root=self.base, profiles={"private_context"}).test_client()
+        url = "/library/paper?" + urlencode({"id": "doi:" + source["doi"], "tab": "rag"})
+        html = client.get(url, base_url="http://localhost:8080").get_data(as_text=True)
+        self.assertIn('name="block_version" value="2"', html)
+        self.assertEqual(releases.chunk_records(snapshot._bundle, project_chunks.parse(units, form))[units[0]["id"]][0]["text"], text)
+
     def test_marker_free_web_editor_and_rag_check(self):
         paper, revision = project_current_store.read_paper(self.store, self.source_id)
         source = paper["editorial"]["source"]

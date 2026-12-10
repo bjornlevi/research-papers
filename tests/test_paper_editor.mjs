@@ -101,3 +101,19 @@ test('rejects document Markdown that the visual editor would change semantically
     else assert.throws(() => assertMarkdownRoundTrip(markdown, source, roundTrip), /Markdown source/);
   }
 });
+
+test('preserves loose and tight lists when nearby text changes', () => {
+  const markdown = manager();
+  for (const source of [
+    'Before.\n\n- **First** — reference one.\n\n- **Second** — reference two.\n\nAfter.',
+    'Before.\n\n- First\n- Second\n\nAfter.',
+    'Before.\n\n1. First\n\n2. Second\n\nAfter.',
+    'Before.\n\n- Parent\n  - Child one\n\n  - Child two\n\n- Other\n\nAfter.',
+    'Before.\n\n- First\n\n  Another paragraph.\n\n- Second\n\nAfter.',
+  ]) {
+    const parsed = markdown.parse(source);
+    parsed.content[0].content[0].text = 'Changed.';
+    const result = markdown.serialize(parsed);
+    assertMarkdownRoundTrip(markdown, source.replace('Before.', 'Changed.'), result);
+  }
+});

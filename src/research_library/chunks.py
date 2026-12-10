@@ -89,7 +89,7 @@ def _document_records(bundle, plans, anchor, plan, replacements, occupied, *, id
     if set(plan) - {"ranges", "labels", "block_version"} or not isinstance(ranges, list) or not 1 <= len(ranges) <= MAX_DOCUMENT_CHUNKS:
         raise error(f"Provide 1 to {MAX_DOCUMENT_CHUNKS} document chunk ranges")
     block_version = plan.get("block_version", 1)
-    if type(block_version) is not int or block_version not in (1, 2):
+    if type(block_version) is not int or block_version not in (1, 2, 3):
         raise error("Invalid document block version")
     labels = plan.get("labels", {})
     if not isinstance(labels, dict) or len(labels) > len(ranges) or any(
