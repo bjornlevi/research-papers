@@ -8,6 +8,7 @@ from . import chunks
 _HEADING = re.compile(r"^[ ]{0,3}(#{1,6})[ \t]+(.+?)\s*$")
 _FENCE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
 _HORIZONTAL_RULE = re.compile(r"(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,}")
+_REFERENCE_ENTRY = re.compile(r"^(?P<indent>[ ]{0,3})(?:[-+*]|\d{1,9}[.)])[ \t]+\S")
 _LABEL = re.compile(
     r"^[ ]{0,3}(?P<bold>\*\*|__)?(?P<label>(?:Figure|Table)[ \t]+[A-Za-z]?\d+[A-Za-z]?"
     r"(?:[ \t]+\([A-Za-z0-9]+\))?)"
@@ -93,14 +94,16 @@ def blocks(units, *, title=None, spans=None):
 
 def document_blocks(units, *, title=None, block_version=1):
     """Number blocks in reading order, splitting at explicit section changes."""
-    if block_version not in (1, 2):
+    if block_version not in (1, 2, 3):
         raise ValueError("Invalid document block version")
     spans = {}
     fence = None
+    bibliography_level = None
+    reference_indent = None
     title_key = _title_key(title)
     for unit in units:
         text = unit["text"]
-        starts = {start for start, _ in chunks.paragraphs(text, crlf=block_version == 2)}
+        starts = {start for start, _ in chunks.paragraphs(text, crlf=block_version >= 2)}
         offset = 0
         headings = set()
         for line in text.splitlines(keepends=True):
@@ -117,6 +120,23 @@ def document_blocks(units, *, title=None, block_version=1):
                 name = re.sub(r"[ \t]+#+$", "", match[2]).strip()
                 if name and _title_key(name) != title_key and not _LABEL.match(name):
                     headings.add(offset)
+                if block_version == 3:
+                    level = len(match[1])
+                    if name.casefold().rstrip(":") in {"references", "bibliography"}:
+                        bibliography_level = level
+                        reference_indent = None
+                    elif bibliography_level is not None and level <= bibliography_level:
+                        bibliography_level = None
+                        reference_indent = None
+            elif not fence and block_version == 3:
+                if _HORIZONTAL_RULE.fullmatch(line.strip()):
+                    bibliography_level = None
+                    reference_indent = None
+                elif bibliography_level is not None and (entry := _REFERENCE_ENTRY.match(line)):
+                    indent = len(entry["indent"])
+                    if reference_indent is None or indent <= reference_indent:
+                        reference_indent = indent
+                        starts.add(offset)
             offset += len(line)
         starts = sorted(starts | headings | {0})
         starts = [start for previous, start in zip([-1, *starts], starts)
