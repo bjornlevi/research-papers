@@ -16,12 +16,7 @@ from . import http_auth, releases
 
 
 def initialize(registry):
-    if registry.is_symlink():
-        raise ValueError("Credential registry must not be a symlink")
-    if registry.exists():
-        http_auth.read_registry(registry)
-    else:
-        http_auth.write_registry(registry, {"version": 1, "tokens": []})
+    http_auth.initialize(registry)
 
 
 def claude(project, arguments, *, missing=None):
@@ -84,14 +79,15 @@ def manage(action, project, name, registry_path, token_path, url, profiles):
                              "select its TOKEN_REGISTRY before replacing it")
 
     reusable = (own_entry is not None and not own_entry["revoked"]
-                and own_entry["expires_at"] > int(time.time()) + 60
+                and (own_entry["expires_at"] is None or own_entry["expires_at"] > int(time.time()) + 60)
                 and own_entry["audience"] == url and set(own_entry["profiles"]) == set(profiles))
     rotate = action != "connect" or not reusable
-    for token in {own_token if rotate else None, previous_token if previous_token != own_token or rotate else None}:
-        entry = token_entry(registry, token) if token else None
-        if entry is not None:
-            entry["revoked"] = True
-    http_auth.write_registry(registry_path, registry)
+    tokens_to_revoke = {token for token in (
+        own_token if rotate else None,
+        previous_token if previous_token != own_token or rotate else None,
+    ) if token}
+    if tokens_to_revoke:
+        http_auth.revoke_tokens(registry_path, tokens=tokens_to_revoke)
     if current is not None:
         claude(project, ["remove", "--scope", "local", name])
     if rotate and own_token:
@@ -105,9 +101,7 @@ def manage(action, project, name, registry_path, token_path, url, profiles):
         claude(project, ["add", "--transport", "http", "--scope", "local", name, url,
                          "--header", "Authorization: Bearer " + token])
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        registry = http_auth.read_registry(registry_path)
-        token_entry(registry, token)["revoked"] = True
-        http_auth.write_registry(registry_path, registry)
+        http_auth.revoke_tokens(registry_path, tokens=[token], require_match=True)
         raise
     return {"action": action, "project": str(project), "server": name, "url": url,
             "registered": True, "token_rotated": rotate,
