@@ -35,15 +35,9 @@ def say(message):
 def revoke(registry, token_path):
     if not token_path.exists():
         return
-    try:
-        token = local_client.read_token(token_path)
-        current = http_auth.read_registry(registry)
-        entry = local_client.token_entry(current, token)
-        if entry is not None and not entry["revoked"]:
-            entry["revoked"] = True
-            http_auth.write_registry(registry, current)
-    finally:
-        token_path.unlink(missing_ok=True)
+    token = local_client.read_token(token_path)
+    http_auth.revoke_tokens(registry, tokens=[token])
+    token_path.unlink(missing_ok=True)
 
 
 def start_tunnel(cloudflared, port, timeout=60):

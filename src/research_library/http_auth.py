@@ -1,6 +1,8 @@
 """Operator-issued local/private bearer credentials; not an OAuth login service."""
 
 import argparse
+from contextlib import contextmanager
+import fcntl
 from hashlib import sha256
 import ipaddress
 import json
@@ -31,7 +33,7 @@ REGISTRY_SCHEMA = {
                 "audience": {"type": "string", "minLength": 1},
                 "profiles": {"type": "array", "minItems": 1, "uniqueItems": True,
                              "items": {"enum": sorted(releases.PROFILES)}},
-                "expires_at": {"type": "integer", "minimum": 1},
+                "expires_at": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},
                 "revoked": {"type": "boolean"},
             },
         },
@@ -90,24 +92,72 @@ def write_registry(path, registry):
             os.unlink(temporary)
 
 
+@contextmanager
+def registry_lock(path):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock = path.with_name("." + path.name + ".lock")
+    descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        if os.fstat(descriptor).st_mode & 0o077:
+            raise ValueError("Credential registry lock must be private")
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
+
+
+def initialize(registry_path):
+    with registry_lock(registry_path):
+        if registry_path.is_symlink():
+            raise ValueError("Credential registry must not be a symlink")
+        if registry_path.exists():
+            read_registry(registry_path)
+        else:
+            write_registry(registry_path, {"version": 1, "tokens": []})
+
+
 def issue(registry_path, token_path, audience, profiles, expires_in=86400):
     resource_url(audience)
-    if not profiles or not set(profiles) <= releases.PROFILES or not 1 <= expires_in <= 2592000:
+    if registry_path.absolute() == token_path.absolute():
+        raise ValueError("Registry and token file must be different paths")
+    if (not profiles or not set(profiles) <= releases.PROFILES
+            or (expires_in is not None and not 1 <= expires_in <= 2592000)):
         raise ValueError("Choose known profiles and a lifetime of 1 second to 30 days")
-    registry = read_registry(registry_path) if registry_path.exists() else {"version": 1, "tokens": []}
-    if len(registry["tokens"]) >= 1000:
-        raise ValueError("Credential registry is full")
-    token = secrets.token_urlsafe(48)
-    entry = {"id": secrets.token_hex(12), "sha256": sha256(token.encode()).hexdigest(),
-             "audience": audience, "profiles": sorted(set(profiles)),
-             "expires_at": int(time.time()) + expires_in, "revoked": False}
-    token_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    descriptor = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-        stream.write(token + "\n")
-    registry["tokens"].append(entry)
-    write_registry(registry_path, registry)
-    return entry["id"]
+    with registry_lock(registry_path):
+        if registry_path.is_symlink():
+            raise ValueError("Credential registry must not be a symlink")
+        registry = read_registry(registry_path) if registry_path.exists() else {"version": 1, "tokens": []}
+        if len(registry["tokens"]) >= 1000:
+            raise ValueError("Credential registry is full")
+        token = secrets.token_urlsafe(48)
+        entry = {"id": secrets.token_hex(12), "sha256": sha256(token.encode()).hexdigest(),
+                 "audience": audience, "profiles": sorted(set(profiles)),
+                 "expires_at": int(time.time()) + expires_in if expires_in is not None else None, "revoked": False}
+        token_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        descriptor = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(token + "\n")
+        registry["tokens"].append(entry)
+        write_registry(registry_path, registry)
+        return entry["id"]
+
+
+def revoke_tokens(registry_path, *, identifiers=(), tokens=(), require_match=False):
+    digests = {sha256(token.encode()).hexdigest() for token in tokens}
+    with registry_lock(registry_path):
+        registry = read_registry(registry_path)
+        entries = [entry for entry in registry["tokens"]
+                   if entry["id"] in identifiers or entry["sha256"] in digests]
+        if require_match and not entries:
+            raise ValueError("Unknown credential ID")
+        if entries:
+            for entry in entries:
+                entry["revoked"] = True
+            write_registry(registry_path, registry)
+        return [entry["id"] for entry in entries]
 
 
 class FileTokenVerifier:
@@ -121,7 +171,8 @@ class FileTokenVerifier:
         digest = sha256(token.encode()).hexdigest()
         for entry in registry["tokens"]:
             if secrets.compare_digest(digest, entry["sha256"]):
-                if (entry["revoked"] or entry["expires_at"] <= int(time.time())
+                if (entry["revoked"]
+                        or (entry["expires_at"] is not None and entry["expires_at"] <= int(time.time()))
                         or entry["audience"] != self.audience):
                     return None
                 return AccessToken(
@@ -140,7 +191,10 @@ def main():
     create.add_argument("--token-file", required=True, type=Path)
     create.add_argument("--audience", required=True)
     create.add_argument("--profile", required=True, action="append", choices=sorted(releases.PROFILES))
-    create.add_argument("--expires-in", type=int, default=86400)
+    expiration = create.add_mutually_exclusive_group()
+    expiration.add_argument("--expires-in", type=int, default=86400)
+    expiration.add_argument("--no-expiry", action="store_true",
+                            help="Issue a non-expiring token; it remains valid until revoked")
     revoke = commands.add_parser("revoke")
     revoke.add_argument("--registry", required=True, type=Path)
     which = revoke.add_mutually_exclusive_group(required=True)
@@ -149,20 +203,16 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "issue":
-            identifier = issue(args.registry, args.token_file, args.audience, args.profile, args.expires_in)
+            identifier = issue(args.registry, args.token_file, args.audience, args.profile,
+                               None if args.no_expiry else args.expires_in)
             print(json.dumps({"token_id": identifier, "token_file": str(args.token_file)}))
         else:
-            registry = read_registry(args.registry)
             if args.token_file:
-                digest = sha256(args.token_file.read_text().strip().encode()).hexdigest()
-                entries = [entry for entry in registry["tokens"] if entry["sha256"] == digest]
+                identifiers = revoke_tokens(args.registry, tokens=[args.token_file.read_text().strip()],
+                                            require_match=True)
             else:
-                entries = [entry for entry in registry["tokens"] if entry["id"] == args.token_id]
-            if not entries:
-                raise ValueError("Unknown credential ID")
-            entries[0]["revoked"] = True
-            write_registry(args.registry, registry)
-            print(json.dumps({"revoked": entries[0]["id"]}))
+                identifiers = revoke_tokens(args.registry, identifiers=[args.token_id], require_match=True)
+            print(json.dumps({"revoked": identifiers[0]}))
     except (OSError, ValueError, ValidationError) as error:
         print(f"Credential operation failed ({type(error).__name__}); check paths, permissions and arguments.",
               file=sys.stderr)

@@ -1,0 +1,22 @@
+[Unit]
+Description=Research library MCP endpoint
+After=network.target
+
+[Service]
+Type=simple
+User=research-mcp
+Group=research-mcp
+UMask=0077
+ExecStart=/opt/research-library/.venv/bin/research-http --host 127.0.0.1 --port 8000 --behind-tls-proxy --base-url https://mcp.example.org/mcp --current-state /var/lib/research-library/paper-state --allow-profile private_context --token-registry /var/lib/research-library/credentials/tokens.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/research-library/.paper-state.writer.lock
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

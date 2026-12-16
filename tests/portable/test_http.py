@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 from pathlib import Path
@@ -7,6 +8,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -315,6 +317,9 @@ class HTTPTests(unittest.TestCase):
         self.assertNotIn(token.read_text().strip(), registry.read_text())
         with self.assertRaises(FileExistsError):
             http_auth.issue(registry, token, audience, ["synthetic"])
+        with self.assertRaisesRegex(ValueError, "different paths"):
+            http_auth.issue(self.root / "same", self.root / "same", audience, ["synthetic"])
+        self.assertFalse((self.root / "same").exists())
         for url in ("http://example.com/mcp", "https://example.com/other", "http://user:pass@localhost/mcp",
                     "http://130.208.105.163/mcp", "http://0.0.0.0:8000/mcp", "http://myhost.local:8000/mcp"):
             with self.assertRaises(ValueError):
@@ -330,6 +335,96 @@ class HTTPTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIsNone(asyncio.run(http_auth.FileTokenVerifier(registry, audience).verify_token(token.read_text().strip())))
+
+    def test_concurrent_issue_and_revoke_preserve_both_updates(self):
+        registry = self.root / "registry"
+        audience = "http://127.0.0.1:8000/mcp"
+        original = http_auth.issue(registry, self.root / "first", audience, ["synthetic"])
+        reading = threading.Event()
+        issuer_reading = threading.Event()
+        release = threading.Event()
+        read_registry = http_auth.read_registry
+
+        def delayed_read(path):
+            result = read_registry(path)
+            if threading.current_thread().name.startswith("revoker"):
+                reading.set()
+                if not release.wait(10):
+                    raise TimeoutError("Revocation did not resume")
+            elif threading.current_thread().name.startswith("issuer"):
+                issuer_reading.set()
+            return result
+
+        with patch.object(http_auth, "read_registry", side_effect=delayed_read):
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="revoker") as revoker, \
+                    ThreadPoolExecutor(max_workers=1, thread_name_prefix="issuer") as issuer:
+                revoke = revoker.submit(http_auth.revoke_tokens, registry, identifiers=[original],
+                                        require_match=True)
+                try:
+                    self.assertTrue(reading.wait(10))
+                    issued = issuer.submit(http_auth.issue, registry, self.root / "second",
+                                           audience, ["synthetic"])
+                    self.assertFalse(issuer_reading.wait(0.5))
+                finally:
+                    release.set()
+                self.assertEqual(revoke.result(timeout=10), [original])
+                new_id = issued.result(timeout=10)
+        entries = {entry["id"]: entry for entry in read_registry(registry)["tokens"]}
+        self.assertTrue(entries[original]["revoked"])
+        self.assertFalse(entries[new_id]["revoked"])
+
+    def test_non_expiring_cli_token_authenticates_and_can_be_revoked(self):
+        with running_server(self.root, self.release) as (url, _, registry, _, _):
+            token_file = self.root / "non-expiring-token"
+            command = [sys.executable, "-m", "research_library.http_auth", "issue",
+                       "--registry", str(registry), "--token-file", str(token_file),
+                       "--audience", url, "--profile", "synthetic"]
+            conflict = subprocess.run([*command, "--no-expiry", "--expires-in", "60"],
+                                      capture_output=True, text=True)
+            self.assertNotEqual(conflict.returncode, 0)
+            self.assertFalse(token_file.exists())
+            result = subprocess.run([*command, "--no-expiry"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            identifier = json.loads(result.stdout)["token_id"]
+            token = token_file.read_text().strip()
+            self.assertNotIn(token, result.stdout + result.stderr)
+            entry = next(item for item in http_auth.read_registry(registry)["tokens"] if item["id"] == identifier)
+            self.assertIsNone(entry["expires_at"])
+            verifier = http_auth.FileTokenVerifier(registry, url)
+            with patch("research_library.http_auth.time.time", return_value=4102444800):
+                self.assertIsNotNone(asyncio.run(verifier.verify_token(token)))
+
+            headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
+            response = httpx.post(url, headers=headers, json={
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                           "clientInfo": {"name": "test", "version": "1"}},
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            revoke = subprocess.run([sys.executable, "-m", "research_library.http_auth", "revoke",
+                                     "--registry", str(registry), "--token-id", identifier],
+                                    capture_output=True, text=True)
+            self.assertEqual(revoke.returncode, 0, revoke.stderr)
+            self.assertEqual(httpx.post(url, headers=headers, json={}).status_code, 401)
+
+    def test_expiring_cli_token_keeps_default_and_lifetime_bounds(self):
+        registry = self.root / "registry"
+        token = self.root / "token"
+        command = [sys.executable, "-m", "research_library.http_auth", "issue",
+                   "--registry", str(registry), "--token-file", str(token),
+                   "--audience", "http://127.0.0.1:8000/mcp", "--profile", "synthetic"]
+        before = int(time.time())
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expiry = http_auth.read_registry(registry)["tokens"][0]["expires_at"]
+        self.assertGreaterEqual(expiry, before + 86400)
+        self.assertLessEqual(expiry, int(time.time()) + 86400)
+        for lifetime in ("0", "2592001"):
+            invalid_command = command.copy()
+            invalid_command[invalid_command.index("--token-file") + 1] = str(self.root / f"bad-{lifetime}")
+            result = subprocess.run([*invalid_command, "--expires-in", lifetime], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((self.root / f"bad-{lifetime}").exists())
 
     def test_store_rollout_corruption_readiness_and_rollback(self):
         store = releases.ReleaseStore(self.root / "store", allowed_profiles={"synthetic"})
@@ -418,6 +513,17 @@ class HTTPTests(unittest.TestCase):
         self.assertFalse(token.exists())
         self.assertTrue(http_auth.read_registry(registry)["tokens"][0]["revoked"])
         share.revoke(registry, token)
+
+    def test_share_keeps_token_when_revocation_fails(self):
+        from research_library import share
+        token = self.root / "token"
+        registry = self.root / "registry"
+        http_auth.issue(registry, token, "https://x.trycloudflare.com/mcp", ["synthetic"])
+        with patch.object(http_auth, "revoke_tokens", side_effect=OSError("write failed")):
+            with self.assertRaises(OSError):
+                share.revoke(registry, token)
+        self.assertTrue(token.exists())
+        self.assertFalse(http_auth.read_registry(registry)["tokens"][0]["revoked"])
 
     def test_verified_tls_boundary_and_external_bind_refusal(self):
         result = subprocess.run([

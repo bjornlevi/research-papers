@@ -85,6 +85,12 @@ class LocalClientTests(unittest.TestCase):
         self.assertFalse(local_client.token_entry(registry, other.read_text().strip())["revoked"])
         self.assertNotEqual(self.token.read_text().strip(), old)
 
+    def test_connect_reuses_non_expiring_token(self):
+        http_auth.issue(self.registry, self.token, self.url, ["synthetic"], expires_in=None)
+        token = self.token.read_bytes()
+        self.assertFalse(self.manage()["token_rotated"])
+        self.assertEqual(self.token.read_bytes(), token)
+
     def test_disconnect_is_idempotent_and_revokes_legacy_registered_token(self):
         local_client.initialize(self.registry)
         legacy = self.root / "legacy-token"
@@ -96,6 +102,22 @@ class LocalClientTests(unittest.TestCase):
         self.assertTrue(local_client.token_entry(http_auth.read_registry(self.registry), token)["revoked"])
         self.assertIsNone(self.registration)
         self.assertFalse(self.manage("disconnect")["connected"])
+
+    def test_connect_does_not_overwrite_concurrently_issued_token(self):
+        self.manage()
+        original_claude = local_client.claude
+        other = self.root / "other-token"
+
+        def issue_during_lookup(*args, **kwargs):
+            if args[1][0] == "get":
+                http_auth.issue(self.registry, other, self.url, ["synthetic"])
+            return original_claude(*args, **kwargs)
+
+        with patch.object(local_client, "claude", side_effect=issue_during_lookup):
+            self.manage("reconnect")
+        entry = local_client.token_entry(http_auth.read_registry(self.registry), other.read_text().strip())
+        self.assertIsNotNone(entry)
+        self.assertFalse(entry["revoked"])
 
     def test_expired_token_refresh_and_failed_add_revoke_new_credential(self):
         self.manage()
