@@ -862,6 +862,12 @@ td>a:first-child{font-weight:600}
 .library-record .badge{white-space:normal}
 .library-record details{margin:.75rem 0 0;overflow-wrap:anywhere}
 .library-record.batch-pair{padding:1rem}
+article.library-record.batch-review-item{padding:1rem 1.25rem}
+.batch-review-item .batch-review-file-label{display:block;font-weight:600;margin-top:.75rem}
+.batch-review-item select{display:block;width:100%;max-width:42rem;min-width:0}
+.batch-review-item .batch-review-confirm{display:flex;align-items:flex-start;gap:.55rem;margin-top:.75rem;cursor:pointer}
+.batch-review-item .batch-review-confirm input{flex:0 0 auto;width:1.15rem;height:1.15rem;padding:0;margin:.2rem 0 0}
+.batch-review-item .batch-review-confirm span{min-width:0}
 .batch-pair form[method="post"]{display:block;max-width:none;margin:0}
 .batch-pair .two-col>section{min-width:0;overflow-wrap:anywhere}
 .batch-pair label{display:block}
@@ -963,6 +969,8 @@ article dd{margin:0;overflow-wrap:anywhere}
 article dl.metadata-fields{display:block;margin:0;padding:.65rem .85rem;
   border-left:2px solid var(--line);background:var(--surface-2);border-radius:4px}
 .metadata-fields>dt:not(:first-child){margin-top:.5rem}
+.batch-review-item dl.metadata-fields{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.25rem .85rem}
+.batch-review-item .metadata-fields>dt:not(:first-child){margin-top:0}
 .coverage-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:1rem}
 .coverage-metrics>div{border:1px solid var(--line);border-radius:6px;padding:1rem}
 .coverage-metrics dt{font-size:.9rem}
@@ -3687,6 +3695,15 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
             store.clear_cache()
         return redirect(paper_url(collections.publication(request.form.get("doi", ""))), code=303)
 
+    def batch_review_url(form):
+        filters = {name: "1" for name in ("hide_attached", "hide_not_found") if form.get(name) == "1"}
+        if filters:
+            offset = int(form.get("offset", "0"))
+            if not 0 <= offset <= 1000000:
+                raise ValueError("Invalid batch page")
+            filters["offset"] = offset
+        return "/library/batch" + ("?" + urlencode(filters) if filters else "")
+
     def batch_action():
         from .build import project_batch, project_index, project_library
         if not project_root:
@@ -3699,11 +3716,13 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                 project_current_store.project_view(current_store)
             with discovery_lock:
                 action = request.form.get("action", "")
+                if action in {"pause", "find-all", "locate", "resume-locate", "extract", "extract-accepted"}:
+                    review_url = batch_review_url(request.form)
                 if action == "pause":
                     if not batch_running():
                         raise ValueError("No active batch to pause")
                     batch_state["pause"].set()
-                    return redirect("/library/batch", code=303)
+                    return redirect(review_url, code=303)
                 require_idle_project()
                 if action in {"toggle", "page", "all", "clear"}:
                     job = project_batch.load(queue_root)
@@ -3759,7 +3778,7 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                     dois = {paper["doi"] for paper in awaiting}
                     if all(job["items"][doi]["status"] in {
                             "downloaded", "local_found", "extraction_failed", "extracted"} for doi in dois):
-                        return redirect("/library/batch", code=303)
+                        return redirect(review_url, code=303)
                     job = project_batch.prepare_locate(queue_root, dois=dois)
                 elif action == "locate":
                     job = project_batch.prepare_locate(queue_root)
@@ -3812,7 +3831,7 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                 except RuntimeError as error:
                     project_batch.record_worker_error(queue_root, error, "launching_worker", None)
                     raise ValueError("The PDF worker could not start. See Batch diagnostics in the review queue.") from error
-            return redirect("/library/batch", code=303)
+            return redirect(review_url, code=303)
         except ValueError as error:
             diagnostic("web_batch_pdf_rejected", exception_type=type(error).__name__)
             if current_store and any((current_store / name).exists() for name in (
@@ -3860,11 +3879,20 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
             raise ValueError("Project settings are not enabled")
         if current_store:
             project_current_store.project_view(current_store)
-        if set(request.args) - ({"offset", "notice"} if confirmation else {"offset"}):
+        if set(request.args) - ({"offset", "notice"} if confirmation else
+                                {"offset", "hide_attached", "hide_not_found"}):
             raise ValueError("Unknown batch parameter")
         offset = int(request.args.get("offset", "0"))
         if not 0 <= offset <= 1000000:
             raise ValueError("Invalid batch page")
+        filters = {}
+        if not confirmation:
+            for name in ("hide_attached", "hide_not_found"):
+                value = request.args.get(name, "")
+                if value not in {"", "1"}:
+                    raise ValueError("Invalid batch filter")
+                if value:
+                    filters[name] = value
         job = project_batch.load(current_store or project_root)
         running = batch_running()
         if confirmation:
@@ -3951,15 +3979,43 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
             body += ('<p><a href="/library/batch">Back to review queue</a> | '
                      '<a href="/discovery#batch-pdfs">Manage library</a></p>')
             return page("Confirm suggested papers and PDFs", body)
+        items = list(job["items"].values())
+        total_items = len(items)
+        attached = set()
+        if filters:
+            from .build import project_index, project_library
+            status = (project_index._current_status(project_current_store.read(current_store))
+                      if current_store else project_library.status(project_root))
+            attached = {paper["doi"] for paper in [*status["papers"], *status["discovered"]]
+                        if paper["status"] != "awaiting_pdf"}
+        if "hide_attached" in filters:
+            items = [item for item in items if item["doi"] not in attached]
+        if "hide_not_found" in filters:
+            items = [item for item in items if item["doi"] in attached or item.get("filename")]
+        if filters and offset and offset >= len(items):
+            offset = max(0, (len(items) - 1) // 25 * 25)
         counts = Counter(item["status"] for item in job["items"].values())
         state = "interrupted" if job["status"] == "running" and not running else job["status"]
-        hidden = f'<input type="hidden" name="token" value="{provide_token}">'
+        hidden = (f'<input type="hidden" name="token" value="{provide_token}">'
+                  + "".join(f'<input type="hidden" name="{name}" value="1">' for name in filters)
+                  + (f'<input type="hidden" name="offset" value="{offset}">' if filters else ""))
         body = (f'<p role="status">Batch status: {escape(state)}. '
                 f'{job.get("processed", 0)} of {len(job["tasks"])} tasks processed in this pass.</p>'
                 + help_note("Batch extraction", '<p>Downloads are not identity verification. Inspect each PDF locally and confirm its '
                 'title/DOI and private-use permission before extraction. Discovered papers stay outside core.</p>'
                 f'<p>Local PDF data folder: <code>{escape(str(pdf_data_root))}</code>. Original files are not served.</p>')
                 + metadata_value(dict(counts)))
+        body += ('<form method="get" action="/library/batch"><fieldset>'
+                 '<legend>Filter review queue</legend>'
+                 '<label><input type="checkbox" name="hide_attached" value="1"'
+                 + (' checked' if "hide_attached" in filters else '')
+                 + '> Hide papers with attached PDFs</label>'
+                 '<label><input type="checkbox" name="hide_not_found" value="1"'
+                 + (' checked' if "hide_not_found" in filters else '')
+                 + '> Hide papers without a found PDF</label>'
+                 '<button>Apply filters</button></fieldset></form>'
+                 f'<p>{len(items)} of {total_items} queue entries match these filters. '
+                 'Filters do not change saved selections or batch actions.</p>')
         if job.get("message"):
             body += f'<p role="alert">{escape(job["message"])}</p>'
         if not running and (details := project_batch.stop_details(job, batch_worker_id)):
@@ -3987,13 +4043,14 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                      '<p><a class="button secondary" href="/library/batch/confirm">Review suggested papers and PDFs side by side</a></p>'
                      '<form id="batch-extract" method="post" action="/library/batch">' + hidden
                      + '<input type="hidden" name="action" value="extract">'
-                     f'<input type="hidden" name="offset" value="{offset}">'
-                     '<button>Attach and extract confirmed PDFs on this page</button></form>')
-        items = list(job["items"].values())
+                     + ("" if filters else f'<input type="hidden" name="offset" value="{offset}">')
+                     + '<button>Attach and extract confirmed PDFs on this page</button></form>')
         pdfs = available_project_pdfs()
+        if not items:
+            body += '<p>No queue entries match these filters.</p>' if filters else '<p>The queue is empty.</p>'
         for index, item in enumerate(items[offset:offset + 25], offset):
             label = "PDF suggestion rejected" if item["status"] == "suggestion_rejected" else item["status"]
-            body += (f'<article class="library-record"><h3>{escape(item["title"])}</h3>'
+            body += (f'<article class="library-record batch-review-item"><h3>{escape(item["title"])}</h3>'
                      f'<p><code>{escape(item["doi"])}</code> — {escape(label)}. '
                      f'Locate PDF: {"on" if item["selected"] else "off"}.</p>')
             if item.get("error"):
@@ -4012,20 +4069,22 @@ def create_app(*, release=None, registry=None, profiles, allowed_collections=Non
                 body += f'<p role="alert">Local PDF {escape(attempt["filename"])}: {escape(attempt["error"])}</p>'
             if not running and item["status"] != "extracted":
                 body += (
-                    f'<label for="review-file-{index}">PDF from data folder</label>'
+                    f'<label class="batch-review-file-label" for="review-file-{index}">PDF from data folder</label>'
                     f'<select id="review-file-{index}" name="file:{escape(item["doi"], quote=True)}" form="batch-extract">'
                     '<option value="">Select a PDF</option>'
                     + "".join(f'<option value="{escape(name, quote=True)}"'
                               + (' selected' if name == item.get("filename") else '')
                               + f'>{escape(name)}</option>' for name in pdfs)
                     + '</select>'
-                    f'<label for="review-confirm-{index}"><input type="checkbox" id="review-confirm-{index}" '
+                    f'<label class="batch-review-confirm" for="review-confirm-{index}">'
+                    f'<input type="checkbox" id="review-confirm-{index}" '
                     f'name="confirm" value="{escape(item["doi"], quote=True)}" form="batch-extract">'
-                    ' I inspected this PDF, confirmed its title and DOI, and am authorized to extract it privately.</label>')
+                    '<span>I inspected this PDF, confirmed its title and DOI, and am authorized to extract it privately.</span></label>')
             body += '</article>'
         for start, label in ((max(0, offset - 25), "Previous"), (offset + 25, "Next")):
             if label == "Previous" and offset or label == "Next" and start < len(items):
-                body += f'<a href="/library/batch?offset={start}">{label}</a> '
+                query = urlencode({**filters, "offset": start})
+                body += f'<a href="/library/batch?{escape(query, quote=True)}">{label}</a> '
         body += ('<p><a href="/discovery#batch-pdfs">Manage library batch tools</a> · '
                  '<a href="/library">Return to Library and change selection</a></p>')
         response = page("Batch PDFs: review and extract", body)

@@ -1,4 +1,5 @@
 from pathlib import Path
+from copy import deepcopy
 from html import unescape
 import re
 import tempfile
@@ -449,6 +450,69 @@ class ProjectBatchTests(unittest.TestCase):
         self.assertIn(b"Not recorded", interrupted.data)
         self.assertEqual(project_batch.stop_details(job, "server")["doi"], self.row["doi"])
         self.assertNotIn("Refresh", interrupted.headers)
+
+    def test_batch_review_filters_before_pagination_and_preserves_filters(self):
+        rows = project_index.library_page(self.root, select_all=True)["rows"]
+        project_batch.select(self.root, rows, True)
+        project_library.attach(self.root, "10.0000/0", self.pdf, title="Neighbor 000", identity_confirmed=True)
+        job = project_batch.load(self.root)
+        job["items"]["10.0000/1"]["status"] = "not_found"
+        job["items"]["10.0000/2"]["status"] = "failed"
+        with pymupdf.open() as document:
+            document.new_page().insert_text((50, 50), "A different synthetic PDF for the reviewed paper.")
+            second_pdf = self.pdf_root / "second.pdf"
+            document.save(second_pdf)
+        for number in range(3, 40):
+            job["items"][f"10.0000/{number}"].update(status="local_found", filename=second_pdf.name)
+        project_batch.save(self.root, job)
+        client = self.app().test_client()
+        base = "http://localhost:8080"
+
+        unfiltered = client.get("/library/batch", base_url=base).text
+        self.assertIn("<h3>Neighbor 000</h3>", unfiltered)
+        self.assertIn("<h3>Neighbor 001</h3>", unfiltered)
+        attached = client.get("/library/batch?hide_attached=1", base_url=base).text
+        self.assertNotIn("<h3>Neighbor 000</h3>", attached)
+        self.assertIn("<h3>Neighbor 001</h3>", attached)
+        missing = client.get("/library/batch?hide_not_found=1", base_url=base).text
+        self.assertIn("<h3>Neighbor 000</h3>", missing)
+        self.assertNotIn("<h3>Neighbor 001</h3>", missing)
+        self.assertNotIn("<h3>Neighbor 002</h3>", missing)
+
+        url = "/library/batch?hide_attached=1&hide_not_found=1"
+        both = client.get(url, base_url=base).text
+        self.assertIn("37 of 61 queue entries match these filters", both)
+        self.assertNotIn("<h3>Neighbor 000</h3>", both)
+        self.assertNotIn("<h3>Neighbor 001</h3>", both)
+        self.assertNotIn("<h3>Neighbor 002</h3>", both)
+        self.assertIn("<h3>Neighbor 003</h3>", both)
+        self.assertIn('href="/library/batch?hide_attached=1&amp;hide_not_found=1&amp;offset=25">Next</a>', both)
+        second = client.get(url + "&offset=25", base_url=base).text
+        self.assertIn('hide_attached=1&amp;hide_not_found=1&amp;offset=0">Previous</a>', second)
+        self.assertIn('name="offset" value="25"', second)
+        self.assertEqual(project_batch.load(self.root), job)
+        self.assertEqual(client.get("/library/batch?hide_attached=yes", base_url=base).status_code, 400)
+        empty_job = deepcopy(job)
+        for item in empty_job["items"].values():
+            item["status"] = "not_found"
+            item.pop("filename", None)
+        project_batch.save(self.root, empty_job)
+        empty = client.get(url + "&offset=25", base_url=base).text
+        self.assertIn("0 of 61 queue entries match these filters", empty)
+        self.assertIn("No queue entries match these filters", empty)
+        self.assertIn('name="offset" value="0"', empty)
+        project_batch.save(self.root, job)
+
+        token = re.search(r'name="token" value="([^"]+)"', both).group(1)
+        response = client.post("/library/batch", data={
+            "token": token, "action": "extract", "hide_attached": "1", "hide_not_found": "1",
+            "offset": "25", "confirm": "10.0000/3", "file:10.0000/3": second_pdf.name,
+        }, base_url=base)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(parse_qs(urlsplit(response.location).query),
+                         {"hide_attached": ["1"], "hide_not_found": ["1"], "offset": ["25"]})
+        client.application.extensions["batch_pdf"]["thread"].join(5)
+        self.assertEqual(project_batch.load(self.root)["items"]["10.0000/3"]["status"], "extracted")
 
     def test_web_toggles_filters_all_matching_selection_review_and_confirmation(self):
         app = self.app()

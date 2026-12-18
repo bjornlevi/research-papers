@@ -414,7 +414,12 @@ also be selected from the local data folder, including when online location
 failed. Inspect each file locally and individually confirm its title/DOI and
 private-use authorization. **Attach and extract confirmed PDFs on this page**
 queues only those explicitly confirmed PDFs, with their checksums bound to the
-confirmation. Review pages contain 25 papers; unconfirmed papers are not extracted.
+confirmation. In the review queue, **Hide papers with attached PDFs** and
+**Hide papers without a found PDF** can be used independently or together. The
+latter hides papers without an attached or suggested PDF, including unsearched
+papers and failed searches. Filters affect only the view, not saved selections or batch actions;
+clear them to see those papers again. Review pages contain 25 papers after
+filtering; unconfirmed papers are not extracted.
 Discovered papers remain outside the core seed list.
 
 Use **Review suggested papers and PDFs side by side** to open a confirmation
